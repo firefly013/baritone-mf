@@ -6,6 +6,7 @@ import { Settings } from '../../src/api/Settings'
 import type { IBaritoneCommandHost } from '../../src/api/command/IBaritoneCommandHost'
 import { ChatFormatting } from '../../src/api/command/ChatFormatting'
 import type { ICommandManager } from '../../src/api/command/ICommandManager'
+import type { IElytraProcess } from '../../src/api/process/IElytraProcess'
 import { Command } from '../../src/command/Command'
 import { CommandManager } from '../../src/command/manager/CommandManager'
 import { CommandAlias } from '../../src/command/defaults/CommandAlias'
@@ -248,6 +249,25 @@ class FakeHost implements IBaritoneCommandHost {
     }
   }
 
+  getElytraProcess (): IElytraProcess {
+    return {
+      isLoaded: () => true,
+      isActive: () => false,
+      pathTo: () => {},
+      repackChunks: () => {},
+      resetState: () => {},
+      currentDestination: () => null,
+      getPath: () => [],
+      isSafeToCancel: () => true,
+      onTick: () => null,
+      isTemporary: () => false,
+      onLostControl: () => {},
+      priority: () => 0,
+      displayName: () => 'INACTIVE',
+      displayName0: () => 'Elytra - Flying'
+    }
+  }
+
   getPathingControlManager (): IPathingControlManager {
     return this.controlManager
   }
@@ -363,9 +383,10 @@ describe('CommandManager registration and dispatch', () => {
       'pause', 'p', 'paws',
       'resume', 'r', 'unpause', 'unpaws',
       'paused',
-      'cancel', 'c', 'stop'
+      'cancel', 'c', 'stop',
+      'elytra'
     ])
-    expect(manager.getRegistry().entries[0]?.getNames()[0]).toBe('cancel')
+    expect(manager.getRegistry().entries[0]?.getNames()[0]).toBe('elytra')
   })
 
   it('finds commands case-insensitively and exposes command metadata', () => {
@@ -807,7 +828,7 @@ describe('help, version, proc, eta', () => {
     expect(second).toContain('resume - Resumes Baritone after a pause')
     expect(second).toContain('paused - Tells you if Baritone is paused')
     expect(second).toContain('cancel - Cancel what Baritone is currently doing')
-    expect(second).toContain('--')
+    expect(second).toContain('elytra - elytra time')
     expect(second).toContain('<< | >> 2/2')
   })
 

@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-export type WorkerName = 'pathWorker' | 'packerWorker'
+export type WorkerName = 'pathWorker' | 'packerWorker' | 'elytraWorker'
 
 /**
  * Locate a bundled worker entry (always emitted as ESM `.mjs` next to the

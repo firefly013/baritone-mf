@@ -139,6 +139,43 @@ export class Chunk {
     }
   }
 
+  /**
+   * Replaces this chunk's contents from the 12288 bytes {@link toBytes} produces (the native
+   * layout). Used by the worker boundary.
+   */
+  loadBytes (data: Uint8Array): void {
+    if (this.shared) {
+      throw new Error('the shared air and solid chunks are read only')
+    }
+    const expected = Chunk.SECTIONS * Chunk.SECTION_LONGS * 8
+    if (data.length !== expected) {
+      throw new RangeError(`Invalid chunk bytes length: ${data.length} (expected ${expected})`)
+    }
+    for (let i = 0; i < Chunk.SECTIONS; i++) {
+      const section = new Uint32Array(Chunk.SECTION_LONGS * 2)
+      let any = false
+      let filled = 0
+      for (let j = 0; j < Chunk.SECTION_LONGS; j++) {
+        const base = (i * Chunk.SECTION_LONGS + j) * 8
+        const lo = (data[base]! | (data[base + 1]! << 8) | (data[base + 2]! << 16) | (data[base + 3]! << 24)) >>> 0
+        const hi = (data[base + 4]! | (data[base + 5]! << 8) | (data[base + 6]! << 16) | (data[base + 7]! << 24)) >>> 0
+        section[j * 2] = lo
+        section[j * 2 + 1] = hi
+        if (lo !== 0 || hi !== 0) {
+          any = true
+          filled |= 1 << (j >>> 3)
+        }
+      }
+      if (any) {
+        this.sections[i] = section
+        this.filledBytes[i] = filled
+      } else {
+        this.sections[i] = null
+        this.filledBytes[i] = 0
+      }
+    }
+  }
+
   /** Sets every block of one 16x16x16 section (0..23) at once. */
   fillSection (section: number, solid: boolean): void {
     if (this.shared) {

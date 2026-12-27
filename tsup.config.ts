@@ -16,7 +16,8 @@ export default defineConfig([
   {
     entry: {
       'worker/pathWorker': 'src/worker/pathWorker.ts',
-      'worker/packerWorker': 'src/worker/packerWorker.ts'
+      'worker/packerWorker': 'src/worker/packerWorker.ts',
+      'worker/elytraWorker': 'src/process/elytra/elytraWorker.ts'
     },
     format: ['esm'],
     dts: false,

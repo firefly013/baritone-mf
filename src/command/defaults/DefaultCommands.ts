@@ -4,6 +4,7 @@
 import type { IBaritoneCommandHost } from '../../api/command/IBaritoneCommandHost'
 import type { ICommand } from '../../api/command/ICommand'
 import { CommandAlias } from './CommandAlias'
+import { ElytraCommand } from './ElytraCommand'
 import { ETACommand } from './ETACommand'
 import { ExecutionControlCommands } from './ExecutionControlCommands'
 import { ForceCancelCommand } from './ForceCancelCommand'
@@ -39,6 +40,7 @@ export class DefaultCommands {
     ]
     const prc = new ExecutionControlCommands(baritone)
     commands.push(prc.pauseCommand, prc.resumeCommand, prc.pausedCommand, prc.cancelCommand)
+    commands.push(new ElytraCommand(baritone))
     return commands
   }
 }

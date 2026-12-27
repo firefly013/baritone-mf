@@ -13,6 +13,8 @@ import type { ICustomGoalProcess } from './process/ICustomGoalProcess'
 import type { IEventBus } from './event/listener/IEventBus'
 import type { Settings } from './Settings'
 import type { Goal } from './pathing/goals/Goal'
+import type { IElytraProcess } from './process/IElytraProcess'
+import type { ItemLike } from './utils/PlayerLike'
 
 export interface IBaritone {
   getPathingBehavior(): IPathingBehavior
@@ -29,8 +31,10 @@ export interface IBaritone {
   logDirect(message: string): void
   logNotification(message: string, error?: boolean): void
   logDebug(message: string): void
-  /** Phase 4 adds the full IElytraProcess; the CustomGoalProcess hook is optional until then. */
-  getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
-  /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional like getElytraProcess. */
-  getInventoryBehavior?(): { hasGenericThrowaway(): boolean }
+  /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional for fakes. */
+  getInventoryBehavior?(): {
+    hasGenericThrowaway(): boolean
+    throwaway(select: boolean, desired: (stack: ItemLike) => boolean): boolean
+  }
+  getElytraProcess(): IElytraProcess
 }

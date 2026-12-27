@@ -15,6 +15,12 @@ export interface ItemLike {
   getDamageValue?(): number
   /** Max durability (vanilla ItemStack#getMaxDamage); 0 when the item has no durability. */
   getMaxDamage?(): number
+  /**
+   * Vanilla ItemStack#get(DataComponents): component data by name (e.g. 'fireworks').
+   * Adapters over 1.21.4 component-based item stacks expose the parsed component data;
+   * items that do not have the component return undefined.
+   */
+  getComponent?(name: string): unknown
 }
 
 export interface InventoryLike {
@@ -47,6 +53,8 @@ export interface EffectInstanceLike {
  * upstream.
  */
 export interface PlayerLike {
+  /** Vanilla Entity#getId; used to match attached firework rockets. */
+  getId?(): number
   position(): Vec3
   getX(): number
   getY(): number
@@ -79,6 +87,8 @@ export interface PlayerLike {
   getBoundingBox(): AABB
   getFluidHeight(fluid: string): number
   horizontalCollision: boolean
+  /** Vanilla LivingEntity#verticalCollision (optional for fakes). */
+  verticalCollision?: boolean
   blockPosition(): BlockPos
   getBlockX(): number
   getBlockY(): number

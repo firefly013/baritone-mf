@@ -42,7 +42,9 @@ export class NetherPathfinder {
 
   private readonly chunks = new Map<bigint, Entry>()
   private readonly checkedRegions = new Set<bigint>()
-  private readonly cancelFlag: Int32Array = new Int32Array(new SharedArrayBuffer(4))
+  private cancelFlag: Int32Array = new Int32Array(new SharedArrayBuffer(4))
+  private regionLoadedListener: ((regionX: number, regionZ: number) => void) | null = null
+  private chunkGeneratedListener: ((chunkX: number, chunkZ: number, chunk: Chunk) => void) | null = null
   private readonly generator: ChunkGeneratorHell
   private readonly baritoneCache: string | null
   private readonly seed: number | bigint
@@ -71,6 +73,28 @@ export class NetherPathfinder {
 
   getSeed (): number | bigint {
     return this.seed
+  }
+
+  /**
+   * Uses an externally shared cancellation flag (the worker boundary cannot deliver a message
+   * while a synchronous search is running). The flag is cleared on the way out of a search,
+   * matching the built-in flag's semantics.
+   */
+  setCancelFlag (flag: Int32Array): void {
+    if (flag.length < 1) {
+      throw new RangeError('cancelFlag must have at least one element')
+    }
+    this.cancelFlag = flag
+  }
+
+  /** Reports each Baritone cache region read from disk (the worker mirrors these into the main context). */
+  setRegionLoadedListener (listener: ((regionX: number, regionZ: number) => void) | null): void {
+    this.regionLoadedListener = listener
+  }
+
+  /** Reports each terrain chunk generated from the seed (the worker mirrors these into the main context). */
+  setChunkGeneratedListener (listener: ((chunkX: number, chunkZ: number, chunk: Chunk) => void) | null): void {
+    this.chunkGeneratedListener = listener
   }
 
   getDimension (): Dimension {
@@ -115,6 +139,17 @@ export class NetherPathfinder {
   getChunkOrDefault (x: number, z: number, solid: boolean): Chunk {
     const e = this.chunks.get(NetherPathfinder.key(x, z))
     return e !== undefined ? e.chunk : (solid ? Chunk.SOLID : Chunk.AIR)
+  }
+
+  /**
+   * Inserts a chunk that was generated elsewhere (not given by the game) without replacing an
+   * existing caller/cache chunk, matching getOrGenChunk's race handling.
+   */
+  insertGeneratedChunk (x: number, z: number, chunk: Chunk): void {
+    const key = NetherPathfinder.key(x, z)
+    if (!this.chunks.has(key)) {
+      this.chunks.set(key, new Entry(false, chunk, x, z))
+    }
   }
 
   /** The chunk at (x, z), or null. */
@@ -238,6 +273,7 @@ export class NetherPathfinder {
       return previous.chunk
     }
     this.chunks.set(key, new Entry(false, chunk, cx, cz))
+    this.chunkGeneratedListener?.(cx, cz, chunk)
     // someone else generated this chunk while we were generating it
     return chunk
   }
@@ -272,6 +308,9 @@ export class NetherPathfinder {
           this.chunks.set(k, new Entry(true, chunk, x, z))
         }
       })
+    if (read) {
+      this.regionLoadedListener?.(regionX, regionZ)
+    }
     return read ? Date.now() - t1 : 0
   }
 }

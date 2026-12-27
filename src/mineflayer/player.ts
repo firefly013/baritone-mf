@@ -44,6 +44,8 @@ interface RawItem {
   name: string
   count: number
   nbt?: unknown
+  components?: { type?: string; data?: unknown }[]
+  componentMap?: Map<string, { data?: unknown }>
   enchants?: { name?: string | null; lvl?: number }[]
   durabilityUsed?: number | null
   maxDurability?: number | null
@@ -69,7 +71,22 @@ function toItemLike (raw: RawItem | null | undefined): ItemLike {
     enchantments,
     isEmpty: () => raw.count <= 0,
     getDamageValue: () => raw.durabilityUsed ?? 0,
-    getMaxDamage: () => raw.maxDurability ?? 0
+    getMaxDamage: () => raw.maxDurability ?? 0,
+    getComponent: (name: string) => {
+      if (raw.componentMap !== undefined && raw.componentMap !== null && typeof raw.componentMap.get === 'function') {
+        const component = raw.componentMap.get(name)
+        if (component !== undefined) {
+          return component?.data
+        }
+      }
+      if (Array.isArray(raw.components)) {
+        const component = raw.components.find(candidate => candidate?.type === name)
+        if (component !== undefined) {
+          return component.data
+        }
+      }
+      return undefined
+    }
   }
 }
 
@@ -159,6 +176,11 @@ export class MineflayerPlayer implements PlayerLike {
   constructor (bot: Bot) {
     this.bot = bot
     this.inventory = new MineflayerInventory(bot)
+  }
+
+  getId (): number {
+    const id = (this.bot.entity as unknown as { id?: unknown }).id
+    return typeof id === 'number' ? id : -1
   }
 
   private entity (): Record<string, any> {
@@ -365,6 +387,10 @@ export class MineflayerPlayer implements PlayerLike {
 
   get horizontalCollision (): boolean {
     return this.entity().isCollidedHorizontally === true
+  }
+
+  get verticalCollision (): boolean {
+    return this.entity().isCollidedVertically === true
   }
 
   blockPosition (): BlockPos {

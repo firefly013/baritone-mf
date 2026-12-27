@@ -17,4 +17,13 @@ export interface EntityLike {
   isSneaking?(): boolean
   getWidth?(): number
   getHeight?(): number
+  /** Vanilla Entity#getId. */
+  getId?(): number
+  /** Vanilla Entity#tickCount when the adapter tracks it. */
+  getTickCount?(): number | null
+  /**
+   * For firework rocket entities: the entity id this rocket is attached to (vanilla
+   * FireworkRocketEntity#getBoostedEntity), or null when not attached.
+   */
+  getAttachedToTargetId?(): number | null
 }

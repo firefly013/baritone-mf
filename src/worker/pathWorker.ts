@@ -11,6 +11,7 @@ import { Settings } from '../api/Settings'
 import { goalFromJSON, setGoalSettings } from '../api/pathing/goals'
 import { AStarPathFinder } from '../pathing/calc/AStarPathFinder'
 import { CalculationContext } from '../pathing/movement/CalculationContext'
+import { COST_INF } from '../api/pathing/movement/ActionCosts'
 import { Moves } from '../pathing/movement/Moves'
 import { PathCalculationResultType, type PathCalculationResult } from '../api/utils/PathCalculationResult'
 import { BetterBlockPos } from '../api/utils/BetterBlockPos'
@@ -338,7 +339,22 @@ function createCalculationContext (message: SearchRequestMessage, state: PathWor
     logNotification: () => {},
     logDebug: () => {}
   } as unknown as IBaritone
-  return new CalculationContext(baritone, true)
+  const context = new CalculationContext(baritone, true)
+  if (snapshot.allowFallIntoLava !== undefined) {
+    context.allowFallIntoLava = snapshot.allowFallIntoLava
+  }
+  if (snapshot.minFallHeight !== undefined) {
+    context.minFallHeight = snapshot.minFallHeight
+  }
+  if (snapshot.maxFallHeightNoWater !== undefined) {
+    context.maxFallHeightNoWater = snapshot.maxFallHeightNoWater
+  }
+  if (snapshot.forbidBlockChanges === true) {
+    context.costOfPlacingAt = () => COST_INF
+    context.breakCostMultiplierAt = () => COST_INF
+    context.placeBucketCost = () => COST_INF
+  }
+  return context
 }
 
 function describePathSteps (movements: readonly IMovement[], context: CalculationContext): PathStepDescriptor[] {

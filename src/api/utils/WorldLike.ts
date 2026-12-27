@@ -6,6 +6,7 @@ import type { HitResult } from './HitResult'
 import type { WorldBorderLike } from './WorldBorderLike'
 import type { LoadedChunkSource } from '../../utils/WorldView'
 import type { BlockState } from '../../utils/BlockState'
+import type { ChunkSnapshot } from '../../utils/WorldView'
 
 export interface ClipOptions {
   block: 'outline' | 'collider' | 'none'
@@ -24,4 +25,6 @@ export interface WorldLike extends LoadedChunkSource {
   dimensionType?(): { ultraWarm(): boolean }
   /** Disconnect from the server (used by disconnectOnArrival). */
   disconnect?(): void
+  /** Loaded chunk column snapshot (upstream Level#getChunk(ChunkPos)); null when not loaded. */
+  getChunk?(chunkX: number, chunkZ: number): ChunkSnapshot | null
 }

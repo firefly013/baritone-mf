@@ -5,6 +5,7 @@
 import { MobEffects } from '../api/utils/MobEffects'
 import { snapshotSettings } from './settingsSnapshot'
 import type { IBaritone } from '../api/IBaritone'
+import type { CalculationContext } from '../pathing/movement/CalculationContext'
 import type { EquipmentSlot, ItemLike } from '../api/utils/PlayerLike'
 import type { IWorldData } from '../api/cache/IWorldData'
 import type { DimensionInfo } from '../cache/DimensionInfo'
@@ -42,7 +43,8 @@ function toItemSnapshot (item: ItemLike): ItemLikeSnapshot {
 
 export function buildCalculationContextSnapshot (
   baritone: IBaritone,
-  worldBorder: WorldBorderSnapshot
+  worldBorder: WorldBorderSnapshot,
+  customContext?: CalculationContext
 ): CalculationContextSnapshot {
   const settings = baritone.settings()
   const ctx = baritone.getPlayerContext()
@@ -98,7 +100,7 @@ export function buildCalculationContextSnapshot (
     equipment
   }
 
-  return {
+  const snapshot: CalculationContextSnapshot = {
     settings: snapshotSettings(settings),
     player: playerSnapshot,
     worldBorder,
@@ -106,4 +108,13 @@ export function buildCalculationContextSnapshot (
     maxY: world.getMaxY(),
     dimensionName: dimension.name
   }
+  if (customContext !== undefined) {
+    snapshot.allowFallIntoLava = customContext.allowFallIntoLava
+    snapshot.minFallHeight = customContext.minFallHeight
+    snapshot.maxFallHeightNoWater = customContext.maxFallHeightNoWater
+    if ((customContext as unknown as { forbidBlockChanges?: boolean }).forbidBlockChanges === true) {
+      snapshot.forbidBlockChanges = true
+    }
+  }
+  return snapshot
 }
