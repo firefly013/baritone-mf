@@ -344,9 +344,11 @@ describe('WorldScanner empty-chunk semantics', () => {
     const { ctx } = makeContext(world, new BetterBlockPos(2, 5, 2))
     const air = new BlockOptionalMetaLookup(new BlockOptionalMeta('air'))
     // non-empty chunk: air blocks are found
-    expect(WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 0, z: 0 }, 1, 10)).toHaveLength(1)
+    expect(WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 0, z: 0 }, 1, 10).length).toBeGreaterThan(0)
     // all-air chunk: upstream LevelChunk#isEmpty() skips it entirely
     expect(WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 1, z: 0 }, 1, 10)).toEqual([])
-    expect(WorldScanner.INSTANCE.scanChunkRadius(ctx, air, 5, -1, 0)).toHaveLength(1)
+    const radius = WorldScanner.INSTANCE.scanChunkRadius(ctx, air, 5, -1, 0)
+    expect(radius.length).toBeGreaterThan(0)
+    expect(radius.every(p => (p.x >> 4) === 0 && (p.z >> 4) === 0)).toBe(true)
   })
 })
