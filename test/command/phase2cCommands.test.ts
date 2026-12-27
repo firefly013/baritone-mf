@@ -333,6 +333,10 @@ class FakeHost implements IBaritoneCommandHost {
     throw new Error('unused')
   }
 
+  getMineProcess (): never {
+    throw new Error('unused')
+  }
+
   getCustomGoalProcess (): ICustomGoalProcess {
     return this.customGoalProcess
   }

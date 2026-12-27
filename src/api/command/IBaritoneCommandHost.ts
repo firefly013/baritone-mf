@@ -14,7 +14,6 @@ import type {
   HostExploreProcess,
   HostFarmProcess,
   HostFollowProcess,
-  HostMineProcess
 } from './HostProcesses'
 
 export interface IBaritoneCommandHost extends IBaritone {
@@ -33,9 +32,6 @@ export interface IBaritoneCommandHost extends IBaritone {
   /** Persists the current settings to the default settings file via SettingsUtil.save. */
   saveSettings(): void
 
-
-  /** Phase 2 hook: upstream IBaritone.getMineProcess(). */
-  getMineProcess?(): HostMineProcess | undefined
 
   /** Phase 2 hook: upstream IBaritone.getFollowProcess(). */
   getFollowProcess?(): HostFollowProcess | undefined

@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { IMineProcess } from '../../src/api/process/IMineProcess'
 import { SelectionManager } from '../../src/selection/SelectionManager'
 import type { ISelectionManager } from '../../src/api/selection/ISelectionManager'
 import type { IGetToBlockProcess } from '../../src/api/process/IGetToBlockProcess'
@@ -305,10 +306,26 @@ class FakeHost implements IBaritoneCommandHost {
   commandManager: CommandManager | undefined
 
   getToBlockProcessProvider?: () => HostGetToBlockProcess | undefined
-  getMineProcess?: () => HostMineProcess | undefined
-  getFollowProcess?: () => HostFollowProcess | undefined
-  getFarmProcess?: () => HostFarmProcess | undefined
-  getExploreProcess?: () => HostExploreProcess | undefined
+  mineProcessProvider?: () => HostMineProcess | undefined
+  followProcessProvider?: () => HostFollowProcess | undefined
+  farmProcessProvider?: () => HostFarmProcess | undefined
+  exploreProcessProvider?: () => HostExploreProcess | undefined
+
+  getMineProcess (): IMineProcess {
+    return this.mineProcessProvider?.() as unknown as IMineProcess
+  }
+
+  getFollowProcess (): HostFollowProcess | undefined {
+    return this.followProcessProvider?.()
+  }
+
+  getFarmProcess (): HostFarmProcess | undefined {
+    return this.farmProcessProvider?.()
+  }
+
+  getExploreProcess (): HostExploreProcess | undefined {
+    return this.exploreProcessProvider?.()
+  }
   getGameDirectory?: () => string | undefined
   getWorldScanner?: () => { repack(ctx: IPlayerContext): number }
 
@@ -548,10 +565,10 @@ function setup (): {
   const follow = new FakeFollowProcess()
   const farm = new FakeFarmProcess()
   const getToBlock = new FakeGetToBlockProcess()
-  host.getMineProcess = () => mine
-  host.getExploreProcess = () => explore
-  host.getFollowProcess = () => follow
-  host.getFarmProcess = () => farm
+  host.mineProcessProvider = () => mine
+  host.exploreProcessProvider = () => explore
+  host.followProcessProvider = () => follow
+  host.farmProcessProvider = () => farm
   host.getToBlockProcessProvider = () => getToBlock
   return { host, manager, dir, mine, explore, follow, farm, getToBlock }
 }
@@ -632,7 +649,7 @@ describe('mine command', () => {
 
   it('reports when MineProcess is unavailable', () => {
     const { host, manager } = setup()
-    host.getMineProcess = undefined
+    host.mineProcessProvider = undefined
     manager.execute('mine stone')
     expect(errorEntry(host)?.message).toBe('MineProcess is not available')
     expect(host.repackCalls).toEqual([])
@@ -673,7 +690,7 @@ describe('explore command', () => {
     expect(texts(host)).toContain('Too many arguments (expected at most 2)')
     expect(explore.exploreCalls).toHaveLength(0)
 
-    host.getExploreProcess = undefined
+    host.exploreProcessProvider = undefined
     host.logs.length = 0
     manager.execute('explore')
     expect(errorEntry(host)?.message).toBe('ExploreProcess is not available')
@@ -788,7 +805,7 @@ describe('follow command', () => {
 
   it('reports when FollowProcess is unavailable', () => {
     const { host, manager } = setup()
-    host.getFollowProcess = undefined
+    host.followProcessProvider = undefined
     manager.execute('follow entities')
     expect(errorEntry(host)?.message).toBe('FollowProcess is not available')
   })
@@ -854,7 +871,7 @@ describe('farm command', () => {
     manager.execute('farm abc')
     expect(texts(host)).toContain('Error at argument #1: Expected Integer')
 
-    host.getFarmProcess = undefined
+    host.farmProcessProvider = undefined
     host.logs.length = 0
     manager.execute('farm')
     expect(errorEntry(host)?.message).toBe('FarmProcess is not available')
@@ -1011,7 +1028,7 @@ describe('pickup command', () => {
     expect(texts(host)).toContain('Error at argument #1: Expected ItemById')
 
     host.logs.length = 0
-    host.getFollowProcess = undefined
+    host.followProcessProvider = undefined
     manager.execute('pickup')
     expect(errorEntry(host)?.message).toBe('FollowProcess is not available')
 
@@ -1087,7 +1104,7 @@ describe('click and explorefilter commands', () => {
     manager.execute('explorefilter bad.json')
     expect(errorEntry(host)?.message).toBe('Invalid JSON syntax')
 
-    host.getExploreProcess = undefined
+    host.exploreProcessProvider = undefined
     writeFileSync(join(dir, 'ok.json'), '[]')
     host.logs.length = 0
     manager.execute('explorefilter ok.json')

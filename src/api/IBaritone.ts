@@ -12,6 +12,7 @@ import type { IWorldProvider } from './cache/IWorldProvider'
 import type { IPathingControlManager } from './pathing/calc/IPathingControlManager'
 import type { ICustomGoalProcess } from './process/ICustomGoalProcess'
 import type { IGetToBlockProcess } from './process/IGetToBlockProcess'
+import type { IMineProcess } from './process/IMineProcess'
 import type { IEventBus } from './event/listener/IEventBus'
 import type { Settings } from './Settings'
 import type { Goal } from './pathing/goals/Goal'
@@ -38,6 +39,8 @@ export interface IBaritone {
   /** The selection manager for this Baritone instance. */
   getSelectionManager(): ISelectionManager
   getGetToBlockProcess(): IGetToBlockProcess
+  /** Mine process (Phase 2). */
+  getMineProcess(): IMineProcess
   /** Concrete Baritone exposes this like upstream (InventoryBehavior's stationary-move hook). */
   getInventoryPauserProcess?(): { stationaryForInventoryMove(): boolean }
 }
