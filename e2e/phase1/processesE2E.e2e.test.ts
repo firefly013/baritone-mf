@@ -535,6 +535,10 @@ describe('process command E2E scenarios (real 1.21.4 server)', () => {
           )
         }
 
+        // The harvested pumpkin drop falls for a few ticks before it is picked up (tracked entity
+        // onGround is velocity/support-derived, so an airborne drop is not treated as grounded).
+        await waitFor(() => countItem(bot, 'pumpkin') >= 1, 5000)
+
         // The mature pumpkin was broken and replanted as a stem on the open farmland.
         const matureTransitions = tracker.transitions.filter(update => sameBlock(update.pos, arena.matureCrop))
         expect(matureTransitions.some(update => update.newName === 'air')).toBe(true)
