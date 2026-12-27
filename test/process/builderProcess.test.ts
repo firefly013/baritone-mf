@@ -15,6 +15,7 @@ import { BlockHitResult } from '../../src/api/utils/HitResult'
 import { BlockPlaceContext, blockForBlockItem, getStateForPlacement } from '../../src/utils/BlockPlacement'
 import { Input } from '../../src/api/utils/input/Input'
 import { StaticSchematic } from '../../src/api/schematic/StaticSchematic'
+import type { ISchematic } from '../../src/api/schematic/ISchematic'
 import { SelectionSchematic } from '../../src/api/schematic/SelectionSchematic'
 import { Selection } from '../../src/selection/Selection'
 import { SelectionManager } from '../../src/selection/SelectionManager'
@@ -116,6 +117,28 @@ function setup (opts: BuilderSetupOptions = {}) {
   }
   const selectionManager = new SelectionManager()
   const logs = { direct: [] as string[], notification: [] as string[], debug: [] as string[] }
+  const eventListeners: Array<{
+    onBlockChange?: (event: { getBlocks(): Array<{ first(): BlockPos, second(): BlockState }> }) => void
+    onChunkEvent?: () => void
+    onWorldEvent?: () => void
+  }> = []
+  const eventBus = {
+    registerEventListener: (listener: typeof eventListeners[number]) => {
+      eventListeners.push(listener)
+    },
+    emitBlockChange: (changes: Array<{ x: number, y: number, z: number, state: BlockState }>) => {
+      const event = {
+        getBlocks: () => changes.map(change => ({
+          first: () => new BlockPos(change.x, change.y, change.z),
+          second: () => change.state
+        }))
+      }
+      for (const listener of eventListeners) listener.onBlockChange?.(event)
+    },
+    emitChunkEvent: () => {
+      for (const listener of eventListeners) listener.onChunkEvent?.()
+    }
+  }
   const baritone = {
     settings: () => settings,
     getPlayerContext: () => ctx,
@@ -124,6 +147,7 @@ function setup (opts: BuilderSetupOptions = {}) {
     getInputOverrideHandler: () => input,
     getInventoryBehavior: () => inventoryBehavior,
     getSelectionManager: () => selectionManager,
+    getGameEventHandler: () => eventBus,
     logDirect: (message: string) => logs.direct.push(message),
     logNotification: (message: string) => logs.notification.push(message),
     logDebug: (message: string) => logs.debug.push(message)
@@ -142,6 +166,7 @@ function setup (opts: BuilderSetupOptions = {}) {
     setInventoryResult: (value: boolean) => { inventoryResult = value },
     selectionManager,
     logs,
+    eventBus,
     baritone
   }
 }
@@ -672,5 +697,106 @@ describe('BuilderProcess placement and breaking', () => {
     expect(logs.direct).toContain('Unable to do it. Pausing. resume to resume, cancel to cancel')
     process.resume()
     expect(process.isPaused()).toBe(false)
+  })
+})
+
+describe('BuilderCalculationContext snapshot caching', () => {
+  it('reuses the cached snapshot grid and patches/invalidates when world, inventory or chunks change', () => {
+    const LOG = BlockState.fromName('oak_log')
+    const world = new TestWorld()
+    const settings = new Settings()
+    const { process, player, eventBus } = setup({
+      settings,
+      world,
+      playerPos: { x: 0.5, y: 65, z: 0.5 },
+      items: [item('dirt'), item('stone')]
+    })
+    const currentSensitive: ISchematic = {
+      inSchematic: (x, y, z) => x === 0 && y === 0 && z === 0,
+      desiredState: (_x, _y, _z, current, approx) => {
+        if (current?.getBlock().name === 'dirt') return STONE
+        return approx[0] ?? DIRT
+      },
+      reset: () => {},
+      widthX: () => 1,
+      heightY: () => 1,
+      lengthZ: () => 1,
+      size: () => 1
+    }
+    process.build('cache', currentSensitive, new BetterBlockPos(2, 65, 0))
+    const cmd1 = process.onTick(false, true) as PathingCommandContext
+    expect(cmd1).toBeInstanceOf(PathingCommandContext)
+    const bcc1 = cmd1.desiredCalcContext as BuilderCalculationContext
+    const snap1 = bcc1.snapshotBuilder()
+    expect(snap1.origin).toEqual([2, 65, 0])
+    expect(Array.from(snap1.schematicStates)).toEqual([DIRT.stateId])
+    expect(bcc1.snapshotBuilder().schematicStates).toBe(snap1.schematicStates)
+
+    // A fresh BuilderCalculationContext (new path search) hits the same process cache.
+    const cmd2 = process.onTick(false, true) as PathingCommandContext
+    expect(cmd2).toBeInstanceOf(PathingCommandContext)
+    const bcc2 = cmd2.desiredCalcContext as BuilderCalculationContext
+    const snap2 = bcc2.snapshotBuilder()
+    expect(snap2.schematicStates).toBe(snap1.schematicStates)
+
+    // A block change patch updates the cell without mutating the earlier frozen snapshot.
+    world.set(2, 65, 0, DIRT)
+    eventBus.emitBlockChange([{ x: 2, y: 65, z: 0, state: DIRT }])
+    const snap3 = bcc2.snapshotBuilder()
+    expect(Array.from(snap3.schematicStates)).toEqual([STONE.stateId])
+    expect(snap3.schematicStates).not.toBe(snap1.schematicStates)
+    expect(Array.from(snap1.schematicStates)).toEqual([DIRT.stateId])
+
+    // Changing the approximate-placeable inventory invalidates the cache key. onTick refreshes
+    // process.approxPlaceable; with the cell back to air the desired state follows approx[0].
+    const invItems = player.getInventory().items as unknown as Array<ReturnType<typeof item>>
+    invItems[0] = item('oak_log')
+    world.set(2, 65, 0, AIR)
+    eventBus.emitBlockChange([{ x: 2, y: 65, z: 0, state: AIR }])
+    process.onTick(false, true)
+    const snap4 = bcc2.snapshotBuilder()
+    expect(Array.from(snap4.schematicStates)).toEqual([LOG.stateId])
+    expect(snap4.schematicStates).not.toBe(snap3.schematicStates)
+
+    // A chunk event clears the cache so the next snapshot rescans fresh.
+    eventBus.emitChunkEvent()
+    const snap5 = bcc2.snapshotBuilder()
+    expect(Array.from(snap5.schematicStates)).toEqual([LOG.stateId])
+    expect(snap5.schematicStates).not.toBe(snap4.schematicStates)
+  })
+
+  it('compacts buildInLayers snapshots to the active layer slice', () => {
+    const world = new TestWorld()
+    const settings = new Settings()
+    settings.buildInLayers.value = true
+    settings.layerHeight.value = 1
+    settings.layerOrder.value = true
+    const { process } = setup({
+      settings,
+      world,
+      playerPos: { x: 0.5, y: 65, z: 0.5 },
+      items: [item('stone')]
+    })
+    const states: BlockState[][][] = new Array(2)
+    for (let x = 0; x < 2; x++) {
+      states[x] = new Array(2)
+      for (let z = 0; z < 2; z++) {
+        states[x]![z] = [STONE, STONE, STONE]
+      }
+    }
+    process.build('layers', new StaticSchematic(states), new BetterBlockPos(4, 65, 0))
+    const cmd = process.onTick(false, true) as PathingCommandContext
+    expect(cmd).toBeInstanceOf(PathingCommandContext)
+    const bcc = cmd.desiredCalcContext as BuilderCalculationContext
+    const snap = bcc.snapshotBuilder()
+    // layerOrder top layer (local y=2) is active: compact origin y = 65 + 2, height 1.
+    expect(snap.origin).toEqual([4, 67, 0])
+    expect(snap.widthX).toBe(2)
+    expect(snap.heightY).toBe(1)
+    expect(snap.lengthZ).toBe(2)
+    expect(Array.from(snap.schematicStates)).toEqual([
+      STONE.stateId, STONE.stateId, STONE.stateId, STONE.stateId
+    ])
+    expect(bcc.snapshotBuilder().schematicStates).toBe(snap.schematicStates)
   })
 })

@@ -1,6 +1,6 @@
 import { Vec3 } from 'vec3'
 import { describe, expect, it } from 'vitest'
-import { BlockPlaceContext, blockForBlockItem, getStateForPlacement } from '../../src/utils/BlockPlacement'
+import { BlockPlaceContext, blockForBlockItem, canSurvive, getStateForPlacement } from '../../src/utils/BlockPlacement'
 import { BlockState } from '../../src/utils/BlockState'
 import { registry } from '../../src/utils/BlockRegistry'
 import { BlockHitResult } from '../../src/api/utils/HitResult'
@@ -12,10 +12,14 @@ const TARGET = new BetterBlockPos(0, 64, 0)
 
 interface PlaceOptions {
   yaw?: number
+  pitch?: number
+  crouching?: boolean
   /** Offset from the vertical centre of a horizontal clicked face (in blocks). */
   clickYOffset?: number
   /** Skip making the clicked block solid (for air-click replacement tests). */
   airClick?: boolean
+  /** Block state at the clicked block position; defaults to stone (or air when airClick). */
+  clickedState?: string | BlockState
 }
 
 /**
@@ -32,6 +36,8 @@ function place (
   const hitBlockPos = TARGET.relative(face.getOpposite())
   if (opts.airClick === true) {
     world.set(hitBlockPos.x, hitBlockPos.y, hitBlockPos.z, 'air')
+  } else if (opts.clickedState !== undefined) {
+    world.set(hitBlockPos.x, hitBlockPos.y, hitBlockPos.z, opts.clickedState)
   } else {
     world.set(hitBlockPos.x, hitBlockPos.y, hitBlockPos.z, 'stone')
   }
@@ -40,7 +46,12 @@ function place (
     hitBlockPos.y + 0.5 + face.getStepY() * 0.5 + (opts.clickYOffset ?? 0),
     hitBlockPos.z + 0.5 + face.getStepZ() * 0.5
   )
-  const player = new TestPlayer({ pos: { x: 0.5, y: 65, z: 0.5 }, yaw: opts.yaw ?? 0, pitch: 0 })
+  const player = new TestPlayer({
+    pos: { x: 0.5, y: 65, z: 0.5 },
+    yaw: opts.yaw ?? 0,
+    pitch: opts.pitch ?? 0,
+    crouching: opts.crouching ?? false
+  })
   const hit = new BlockHitResult(clickLocation, face, hitBlockPos, false)
   const context = new BlockPlaceContext(world, player, 'main_hand', item(nameOrItem), hit)
   const block = blockForBlockItem(nameOrItem)
@@ -372,5 +383,439 @@ describe('BlockPlacement BlockItem probe', () => {
         }
       }
     }
+  })
+})
+
+describe('BlockPlacement wall post shapes (WallBlock#getStateForPlacement)', () => {
+  it('computes side shapes from neighbour connections and low/tall from the above block DOWN face', () => {
+    const none = solidFloorWorld()
+    const empty = place('cobblestone_wall', none, Direction.UP).state
+    expect(empty?.getValue('up')).toBe(true)
+    expect(empty?.getValue('north')).toBe('none')
+    expect(empty?.getValue('east')).toBe('none')
+    expect(empty?.getValue('south')).toBe('none')
+    expect(empty?.getValue('west')).toBe('none')
+
+    const lowWorld = solidFloorWorld()
+    lowWorld.set(1, 64, 0, 'stone')
+    const low = place('cobblestone_wall', lowWorld, Direction.UP).state
+    expect(low?.getValue('east')).toBe('low')
+    expect(low?.getValue('north')).toBe('none')
+
+    const tallWorld = solidFloorWorld()
+    tallWorld.set(1, 64, 0, 'stone')
+    tallWorld.set(0, 65, 0, 'stone')
+    const tall = place('cobblestone_wall', tallWorld, Direction.UP).state
+    expect(tall?.getValue('east')).toBe('tall')
+
+    // A bottom slab above covers the wall's DOWN face tests; a top slab does not.
+    const slabBottomWorld = solidFloorWorld()
+    slabBottomWorld.set(1, 64, 0, 'stone')
+    slabBottomWorld.set(0, 65, 0, BlockState.fromName('oak_slab', { type: 'bottom', waterlogged: false }))
+    expect(place('cobblestone_wall', slabBottomWorld, Direction.UP).state?.getValue('east')).toBe('tall')
+
+    const slabTopWorld = solidFloorWorld()
+    slabTopWorld.set(1, 64, 0, 'stone')
+    slabTopWorld.set(0, 65, 0, BlockState.fromName('oak_slab', { type: 'top', waterlogged: false }))
+    expect(place('cobblestone_wall', slabTopWorld, Direction.UP).state?.getValue('east')).toBe('low')
+  })
+
+  it('raises the post according to WallBlock#shouldRaisePost rules', () => {
+    // Opposite low sides with air above: post stays low.
+    const lowPair = solidFloorWorld()
+    lowPair.set(0, 64, -1, 'stone')
+    lowPair.set(0, 64, 1, 'stone')
+    const lowState = place('cobblestone_wall', lowPair, Direction.UP).state
+    expect(lowState?.getValue('north')).toBe('low')
+    expect(lowState?.getValue('south')).toBe('low')
+    expect(lowState?.getValue('up')).toBe(false)
+
+    // Same pair with a glass pane post above covering POST_TEST: post becomes tall.
+    const coveredPost = solidFloorWorld()
+    coveredPost.set(0, 64, -1, 'stone')
+    coveredPost.set(0, 64, 0 + 1, 'stone')
+    coveredPost.set(0, 65, 0, 'glass_pane')
+    expect(place('cobblestone_wall', coveredPost, Direction.UP).state?.getValue('up')).toBe(true)
+
+    // Opposite TALL sides force the post low (cross-tall short-circuit).
+    const crossTall = solidFloorWorld()
+    crossTall.set(0, 64, -1, 'stone')
+    crossTall.set(0, 64, 1, 'stone')
+    crossTall.set(0, 65, 0, 'stone')
+    const crossState = place('cobblestone_wall', crossTall, Direction.UP).state
+    expect(crossState?.getValue('north')).toBe('tall')
+    expect(crossState?.getValue('south')).toBe('tall')
+    expect(crossState?.getValue('up')).toBe(false)
+
+    // WALL_POST_OVERRIDE blocks raise the post without covering POST_TEST.
+    for (const above of ['torch', 'oak_sign', 'white_banner', 'stone_pressure_plate']) {
+      const world = solidFloorWorld()
+      world.set(0, 64, -1, 'stone')
+      world.set(0, 64, 1, 'stone')
+      world.set(0, 65, 0, above)
+      expect(place('cobblestone_wall', world, Direction.UP).state?.getValue('up'), above).toBe(true)
+    }
+
+    const wallAbove = solidFloorWorld()
+    wallAbove.set(0, 64, -1, 'stone')
+    wallAbove.set(0, 64, 1, 'stone')
+    wallAbove.set(0, 65, 0, BlockState.fromName('cobblestone_wall', { up: true }))
+    expect(place('cobblestone_wall', wallAbove, Direction.UP).state?.getValue('up')).toBe(true)
+  })
+})
+
+describe('BlockPlacement pointed dripstone (PointedDripstoneBlock#getStateForPlacement)', () => {
+  it('determines tip direction, thickness chain, secondary-use flag and flowing waterlogging', () => {
+    const floor = place('pointed_dripstone', solidFloorWorld(), Direction.UP).state
+    expect(floor?.getValue('vertical_direction')).toBe('up')
+    expect(floor?.getValue('thickness')).toBe('tip')
+    expect(floor?.getValue('waterlogged')).toBe(false)
+
+    const ceilingWorld = solidFloorWorld()
+    ceilingWorld.set(0, 65, 0, 'stone')
+    const ceiling = place('pointed_dripstone', ceilingWorld, Direction.UP, { pitch: -45 }).state
+    expect(ceiling?.getValue('vertical_direction')).toBe('down')
+    expect(ceiling?.getValue('thickness')).toBe('tip')
+
+    const unsupported = place('pointed_dripstone', new TestWorld(), Direction.EAST)
+    expect(unsupported.state).toBeNull()
+
+    const tipMergeWorld = solidFloorWorld()
+    tipMergeWorld.set(0, 65, 0, BlockState.fromName('pointed_dripstone', {
+      vertical_direction: 'down', thickness: 'tip', waterlogged: false
+    }))
+    const merge = place('pointed_dripstone', tipMergeWorld, Direction.UP).state
+    expect(merge?.getValue('vertical_direction')).toBe('up')
+    expect(merge?.getValue('thickness')).toBe('tip_merge')
+
+    const mergeSecondary = place('pointed_dripstone', tipMergeWorld, Direction.UP, { crouching: true }).state
+    expect(mergeSecondary?.getValue('thickness')).toBe('tip')
+
+    const frustumWorld = solidFloorWorld()
+    frustumWorld.set(0, 65, 0, BlockState.fromName('pointed_dripstone', {
+      vertical_direction: 'up', thickness: 'tip', waterlogged: false
+    }))
+    expect(place('pointed_dripstone', frustumWorld, Direction.UP).state?.getValue('thickness')).toBe('frustum')
+
+    const baseWorld = solidFloorWorld()
+    baseWorld.set(0, 65, 0, BlockState.fromName('pointed_dripstone', {
+      vertical_direction: 'up', thickness: 'frustum', waterlogged: false
+    }))
+    expect(place('pointed_dripstone', baseWorld, Direction.UP).state?.getValue('thickness')).toBe('base')
+
+    const middleWorld = solidFloorWorld()
+    middleWorld.set(0, 65, 0, BlockState.fromName('pointed_dripstone', {
+      vertical_direction: 'up', thickness: 'frustum', waterlogged: false
+    }))
+    const middle = place('pointed_dripstone', middleWorld, Direction.UP, {
+      clickedState: BlockState.fromName('pointed_dripstone', {
+        vertical_direction: 'up', thickness: 'base', waterlogged: false
+      })
+    }).state
+    expect(middle?.getValue('thickness')).toBe('middle')
+
+    const wetWorld = solidFloorWorld()
+    wetWorld.set(0, 64, 0, BlockState.fromName('water', { level: 2 }))
+    const wet = place('pointed_dripstone', wetWorld, Direction.UP).state
+    expect(wet?.getValue('vertical_direction')).toBe('up')
+    expect(wet?.getValue('waterlogged')).toBe(true)
+  })
+
+  it('canSurvive checks the support in the tip direction or a same-direction dripstone', () => {
+    const support = BlockState.fromName('pointed_dripstone', { vertical_direction: 'up', thickness: 'tip', waterlogged: false })
+    const world = new TestWorld()
+    expect(canSurvive(support, world, TARGET)).toBe(false)
+    world.set(0, 63, 0, 'stone')
+    expect(canSurvive(support, world, TARGET)).toBe(true)
+    world.set(0, 63, 0, BlockState.fromName('pointed_dripstone', { vertical_direction: 'up', thickness: 'tip', waterlogged: false }))
+    expect(canSurvive(support, world, TARGET)).toBe(true)
+    world.set(0, 63, 0, BlockState.fromName('pointed_dripstone', { vertical_direction: 'down', thickness: 'tip', waterlogged: false }))
+    expect(canSurvive(support, world, TARGET)).toBe(false)
+    world.set(0, 63, 0, 'stone')
+    world.set(0, 65, 0, 'stone')
+  })
+})
+
+describe('BlockPlacement creaking heart, huge mushroom, lectern and chest', () => {
+  it('sets creaking heart axis from the clicked face and active from pale oak logs', () => {
+    const world = solidFloorWorld()
+    const logY = BlockState.fromName('pale_oak_log', { axis: 'y' })
+    world.set(0, 63, 0, logY)
+    world.set(0, 65, 0, logY)
+    const placed = place('creaking_heart', world, Direction.UP, { clickedState: logY }).state
+    expect(placed?.getValue('axis')).toBe('y')
+    expect(placed?.getValue('active')).toBe(true)
+    expect(placed?.getValue('natural')).toBe(false)
+
+    const missing = solidFloorWorld()
+    missing.set(0, 63, 0, logY)
+    expect(place('creaking_heart', missing, Direction.UP, { clickedState: logY }).state?.getValue('active')).toBe(false)
+
+    const xWorld = solidFloorWorld()
+    const logX = BlockState.fromName('pale_oak_log', { axis: 'x' })
+    xWorld.set(-1, 64, 0, logX)
+    xWorld.set(1, 64, 0, logX)
+    const placedX = place('creaking_heart', xWorld, Direction.EAST, { clickedState: logX }).state
+    expect(placedX?.getValue('axis')).toBe('x')
+    expect(placedX?.getValue('active')).toBe(true)
+
+    const wrongAxis = solidFloorWorld()
+    wrongAxis.set(-1, 64, 0, logX)
+    wrongAxis.set(1, 64, 0, BlockState.fromName('pale_oak_log', { axis: 'z' }))
+    expect(place('creaking_heart', wrongAxis, Direction.EAST, { clickedState: logX }).state?.getValue('active')).toBe(false)
+  })
+
+  it('derives huge mushroom face states from same-block neighbours', () => {
+    const world = new TestWorld()
+    const brown = BlockState.fromName('brown_mushroom_block')
+    world.set(0, 63, 0, brown)
+    world.set(0, 64, -1, brown)
+    world.set(1, 64, 0, brown)
+    world.set(0, 65, 0, brown)
+    world.set(0, 64, 1, BlockState.fromName('red_mushroom_block'))
+    const state = place('brown_mushroom_block', world, Direction.UP, { clickedState: brown }).state
+    expect(state?.getValue('down')).toBe(false)
+    expect(state?.getValue('north')).toBe(false)
+    expect(state?.getValue('east')).toBe(false)
+    expect(state?.getValue('up')).toBe(false)
+    expect(state?.getValue('south')).toBe(true)
+    expect(state?.getValue('west')).toBe(true)
+
+    const stemWorld = new TestWorld()
+    const stem = BlockState.fromName('mushroom_stem')
+    stemWorld.set(0, 63, 0, stem)
+    const stemState = place('mushroom_stem', stemWorld, Direction.UP, { clickedState: stem }).state
+    expect(stemState?.getValue('down')).toBe(false)
+    expect(stemState?.getValue('up')).toBe(true)
+  })
+
+  it('predicts lectern facing and client-side has_book=false', () => {
+    const north = place('lectern', solidFloorWorld(), Direction.UP, { yaw: 0 }).state
+    expect(north?.getValue('facing')).toBe('north')
+    expect(north?.getValue('has_book')).toBe(false)
+    expect(north?.getValue('powered')).toBe(false)
+
+    const east = place('lectern', solidFloorWorld(), Direction.UP, { yaw: 90 }).state
+    expect(east?.getValue('facing')).toBe('east')
+  })
+
+  it('handles double chest pairing for automatic and secondary-use placement', () => {
+    const singleNorth = BlockState.fromName('chest', { facing: 'north', type: 'single', waterlogged: false })
+    const base = place('chest', solidFloorWorld(), Direction.UP, { yaw: 0 }).state
+    expect(base?.getValue('facing')).toBe('north')
+    expect(base?.getValue('type')).toBe('single')
+
+    const eastNeighbor = solidFloorWorld()
+    eastNeighbor.set(1, 64, 0, singleNorth)
+    expect(place('chest', eastNeighbor, Direction.UP, { yaw: 0 }).state?.getValue('type')).toBe('left')
+
+    const westNeighbor = solidFloorWorld()
+    westNeighbor.set(-1, 64, 0, singleNorth)
+    expect(place('chest', westNeighbor, Direction.UP, { yaw: 0 }).state?.getValue('type')).toBe('right')
+
+    const nonSingle = solidFloorWorld()
+    nonSingle.set(1, 64, 0, BlockState.fromName('chest', { facing: 'north', type: 'left', waterlogged: false }))
+    expect(place('chest', nonSingle, Direction.UP, { yaw: 0 }).state?.getValue('type')).toBe('single')
+
+    const trappedNeighbor = solidFloorWorld()
+    trappedNeighbor.set(1, 64, 0, BlockState.fromName('trapped_chest', { facing: 'north', type: 'single', waterlogged: false }))
+    expect(place('chest', trappedNeighbor, Direction.UP, { yaw: 0 }).state?.getValue('type')).toBe('single')
+
+    const secondaryRight = place('chest', solidFloorWorld(), Direction.EAST, {
+      yaw: 0,
+      crouching: true,
+      clickedState: singleNorth
+    }).state
+    expect(secondaryRight?.getValue('facing')).toBe('north')
+    expect(secondaryRight?.getValue('type')).toBe('right')
+
+    const secondaryLeft = place('chest', solidFloorWorld(), Direction.WEST, {
+      yaw: 0,
+      crouching: true,
+      clickedState: singleNorth
+    }).state
+    expect(secondaryLeft?.getValue('facing')).toBe('north')
+    expect(secondaryLeft?.getValue('type')).toBe('left')
+
+    const wetWorld = solidFloorWorld()
+    wetWorld.set(0, 64, 0, BlockState.fromName('water', { level: 1 }))
+    expect(place('chest', wetWorld, Direction.UP, { yaw: 0 }).state?.getValue('waterlogged')).toBe(true)
+  })
+})
+
+describe('BlockPlacement hanging signs', () => {
+  it('computes ceiling hanging sign attachment and rotation including chaining under hanging signs', () => {
+    const stoneAbove = solidFloorWorld()
+    stoneAbove.set(0, 65, 0, 'stone')
+    const hanging = place('oak_hanging_sign', stoneAbove, Direction.UP, { yaw: 45 }).state
+    expect(hanging?.getValue('attached')).toBe(false)
+    expect(Number(hanging?.getValue('rotation'))).toBe(12)
+
+    const airAbove = place('oak_hanging_sign', solidFloorWorld(), Direction.UP, { yaw: 45 }).state
+    expect(airAbove?.getValue('attached')).toBe(true)
+    expect(Number(airAbove?.getValue('rotation'))).toBe(10)
+
+    const wallHangingAbove = solidFloorWorld()
+    wallHangingAbove.set(0, 65, 0, BlockState.fromName('oak_wall_hanging_sign', { facing: 'north', waterlogged: false }))
+    const chainedWall = place('oak_hanging_sign', wallHangingAbove, Direction.UP, { yaw: 0 }).state
+    expect(chainedWall?.getValue('attached')).toBe(false)
+    expect(Number(chainedWall?.getValue('rotation'))).toBe(8)
+
+    const mismatchedAxis = place('oak_hanging_sign', wallHangingAbove, Direction.UP, { yaw: 90 }).state
+    expect(mismatchedAxis?.getValue('attached')).toBe(true)
+
+    const ceilingAbove = solidFloorWorld()
+    ceilingAbove.set(0, 65, 0, BlockState.fromName('oak_hanging_sign', { rotation: 0, attached: false, waterlogged: false }))
+    const chainedCeiling = place('oak_hanging_sign', ceilingAbove, Direction.UP, { yaw: 0 }).state
+    expect(chainedCeiling?.getValue('attached')).toBe(false)
+
+    const ceilingWrongAxis = solidFloorWorld()
+    ceilingWrongAxis.set(0, 65, 0, BlockState.fromName('oak_hanging_sign', { rotation: 4, attached: false, waterlogged: false }))
+    expect(place('oak_hanging_sign', ceilingWrongAxis, Direction.UP, { yaw: 0 }).state?.getValue('attached')).toBe(true)
+  })
+
+  it('checks wall hanging sign flanking support (sturdy face or matching-axis wall hanging sign)', () => {
+    const supported = solidFloorWorld()
+    supported.set(1, 64, 0, 'stone')
+    const state = place('oak_wall_hanging_sign', supported, Direction.UP, { yaw: 0 }).state
+    expect(state?.getValue('facing')).toBe('north')
+    expect(state?.getValue('waterlogged')).toBe(false)
+
+    const unsupported = place('oak_wall_hanging_sign', solidFloorWorld(), Direction.UP, { yaw: 0 }).state
+    expect(unsupported).toBeNull()
+
+    const signSupport = solidFloorWorld()
+    signSupport.set(-1, 64, 0, BlockState.fromName('oak_wall_hanging_sign', { facing: 'north', waterlogged: false }))
+    expect(place('oak_wall_hanging_sign', signSupport, Direction.UP, { yaw: 0 }).state?.getValue('facing')).toBe('north')
+
+    const wrongAxisSign = solidFloorWorld()
+    wrongAxisSign.set(-1, 64, 0, BlockState.fromName('oak_wall_hanging_sign', { facing: 'east', waterlogged: false }))
+    expect(place('oak_wall_hanging_sign', wrongAxisSign, Direction.UP, { yaw: 0 }).state).toBeNull()
+
+    const wallSign = BlockState.fromName('oak_wall_hanging_sign', { facing: 'north', waterlogged: false })
+    const world = solidFloorWorld()
+    world.set(1, 64, 0, 'stone')
+    expect(canSurvive(wallSign, world, TARGET)).toBe(true)
+    expect(canSurvive(wallSign, solidFloorWorld(), TARGET)).toBe(false)
+  })
+})
+
+describe('BlockPlacement canBeReplaced context overrides', () => {
+  it('slab doubling only when holding the same slab and clicking the matching half', () => {
+    const bottom = BlockState.fromName('oak_slab', { type: 'bottom', waterlogged: false })
+    const topWorld = solidFloorWorld()
+    const up = place('oak_slab', topWorld, Direction.UP, { clickedState: bottom })
+    expect(up.context.replacingClickedOnBlock()).toBe(true)
+    expect(up.state?.getValue('type')).toBe('double')
+
+    const side = place('oak_slab', solidFloorWorld(), Direction.NORTH, { clickedState: bottom })
+    expect(side.context.replacingClickedOnBlock()).toBe(false)
+
+    const highSide = place('oak_slab', solidFloorWorld(), Direction.NORTH, {
+      clickedState: bottom,
+      clickYOffset: 0.3
+    })
+    expect(highSide.context.replacingClickedOnBlock()).toBe(true)
+    expect(highSide.state?.getValue('type')).toBe('double')
+
+    const doubleSlab = BlockState.fromName('oak_slab', { type: 'double', waterlogged: false })
+    expect(place('oak_slab', solidFloorWorld(), Direction.UP, { clickedState: doubleSlab })
+      .context.replacingClickedOnBlock()).toBe(false)
+    expect(place('stone', solidFloorWorld(), Direction.UP, { clickedState: bottom })
+      .context.replacingClickedOnBlock()).toBe(false)
+  })
+
+  it('snow layers, pink petals, candles, sea pickles, turtle eggs and scaffolding', () => {
+    const snow1 = BlockState.fromName('snow', { layers: 1 })
+    const snowPlace = place('snow', solidFloorWorld(), Direction.UP, { clickedState: snow1 })
+    expect(snowPlace.context.replacingClickedOnBlock()).toBe(true)
+    expect(Number(snowPlace.state?.getValue('layers'))).toBe(2)
+    expect(place('snow', solidFloorWorld(), Direction.NORTH, { clickedState: snow1 })
+      .context.replacingClickedOnBlock()).toBe(false)
+    expect(place('dirt', solidFloorWorld(), Direction.UP, { clickedState: snow1 })
+      .context.replacingClickedOnBlock()).toBe(true)
+    expect(place('dirt', solidFloorWorld(), Direction.UP, {
+      clickedState: BlockState.fromName('snow', { layers: 2 })
+    }).context.replacingClickedOnBlock()).toBe(false)
+
+    const petals = BlockState.fromName('pink_petals', { facing: 'north', flower_amount: 1 })
+    const petalsPlace = place('pink_petals', solidFloorWorld(), Direction.UP, { clickedState: petals })
+    expect(petalsPlace.context.replacingClickedOnBlock()).toBe(true)
+    expect(Number(petalsPlace.state?.getValue('flower_amount'))).toBe(2)
+    expect(petalsPlace.state?.getValue('facing')).toBe('north')
+    expect(place('pink_petals', solidFloorWorld(), Direction.UP, { clickedState: petals, crouching: true })
+      .context.replacingClickedOnBlock()).toBe(false)
+
+    const candle = BlockState.fromName('candle', { candles: 1, lit: false, waterlogged: false })
+    const candlePlace = place('candle', solidFloorWorld(), Direction.UP, { clickedState: candle })
+    expect(candlePlace.context.replacingClickedOnBlock()).toBe(true)
+    expect(Number(candlePlace.state?.getValue('candles'))).toBe(2)
+    expect(place('stone', solidFloorWorld(), Direction.UP, { clickedState: candle })
+      .context.replacingClickedOnBlock()).toBe(false)
+
+    const pickle = BlockState.fromName('sea_pickle', { pickles: 3, waterlogged: true })
+    const picklePlace = place('sea_pickle', solidFloorWorld(), Direction.UP, { clickedState: pickle })
+    expect(picklePlace.context.replacingClickedOnBlock()).toBe(true)
+    expect(Number(picklePlace.state?.getValue('pickles'))).toBe(4)
+    expect(place('sea_pickle', solidFloorWorld(), Direction.UP, { clickedState: pickle, crouching: true })
+      .context.replacingClickedOnBlock()).toBe(false)
+
+    const egg = BlockState.fromName('turtle_egg', { eggs: 1, hatch: '0' })
+    const eggPlace = place('turtle_egg', solidFloorWorld(), Direction.UP, { clickedState: egg })
+    expect(eggPlace.context.replacingClickedOnBlock()).toBe(true)
+    expect(Number(eggPlace.state?.getValue('eggs'))).toBe(2)
+
+    const scaffolding = BlockState.fromName('scaffolding', { distance: '7', bottom: true, waterlogged: false })
+    const scaffoldPlace = place('scaffolding', solidFloorWorld(), Direction.UP, { clickedState: scaffolding })
+    expect(scaffoldPlace.context.replacingClickedOnBlock()).toBe(true)
+    expect(place('stone', solidFloorWorld(), Direction.UP, { clickedState: scaffolding })
+      .context.replacingClickedOnBlock()).toBe(false)
+  })
+
+  it('multiface, vine, pitcher crop and growing plant body overrides', () => {
+    const emptyLichen = BlockState.fromName('glow_lichen')
+    const lichenWorld = solidFloorWorld()
+    lichenWorld.set(0, 63, 1, 'stone')
+    const lichenPlace = place('glow_lichen', lichenWorld, Direction.UP, { clickedState: emptyLichen })
+    expect(lichenPlace.context.replacingClickedOnBlock()).toBe(true)
+    expect(lichenPlace.state?.getValue('south')).toBe(true)
+
+    const fullLichen = BlockState.fromName('glow_lichen', {
+      down: true, up: true, north: true, south: true, east: true, west: true, waterlogged: false
+    })
+    expect(place('glow_lichen', solidFloorWorld(), Direction.UP, { clickedState: fullLichen })
+      .context.replacingClickedOnBlock()).toBe(false)
+    expect(place('stone', solidFloorWorld(), Direction.UP, { clickedState: fullLichen })
+      .context.replacingClickedOnBlock()).toBe(true)
+
+    const partialVine = BlockState.fromName('vine', {
+      up: true, north: true, south: true, west: true, east: false
+    })
+    expect(place('vine', solidFloorWorld(), Direction.UP, { clickedState: partialVine })
+      .context.replacingClickedOnBlock()).toBe(true)
+    const fullVine = BlockState.fromName('vine', {
+      up: true, north: true, south: true, west: true, east: true
+    })
+    expect(place('vine', solidFloorWorld(), Direction.UP, { clickedState: fullVine })
+      .context.replacingClickedOnBlock()).toBe(false)
+    expect(place('stone', solidFloorWorld(), Direction.UP, { clickedState: fullVine })
+      .context.replacingClickedOnBlock()).toBe(false)
+
+    const pitcher = BlockState.fromName('pitcher_crop', { half: 'lower', age: '0' })
+    expect(place('pitcher_pod', solidFloorWorld(), Direction.UP, { clickedState: pitcher })
+      .context.replacingClickedOnBlock()).toBe(false)
+
+    const vineBody = BlockState.fromName('cave_vines_plant', { berries: false })
+    expect(place('glow_berries', solidFloorWorld(), Direction.UP, { clickedState: vineBody })
+      .context.replacingClickedOnBlock()).toBe(false)
+  })
+})
+
+describe('BlockPlacement rotation segments', () => {
+  it('matches vanilla RotationSegment conversions for signs, banners, hanging signs and skulls', () => {
+    expect(Number(place('oak_sign', solidFloorWorld(), Direction.UP, { yaw: 0 }).state?.getValue('rotation'))).toBe(8)
+    expect(Number(place('white_banner', solidFloorWorld(), Direction.UP, { yaw: 0 }).state?.getValue('rotation'))).toBe(8)
+    expect(Number(place('skeleton_skull', solidFloorWorld(), Direction.UP, { yaw: 0 }).state?.getValue('rotation'))).toBe(0)
+    expect(Number(place('skeleton_skull', solidFloorWorld(), Direction.UP, { yaw: 90 }).state?.getValue('rotation'))).toBe(4)
   })
 })
