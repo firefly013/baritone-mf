@@ -109,6 +109,22 @@ describe('MineflayerPlayerContext', () => {
     expect(hit!.getType()).toBe(HitResultType.MISS)
   })
 
+  it('ray-traces objectMouseOver against the loaded world (looking straight down at stone)', () => {
+    const bot = makeBot()
+    // stand above the stone block at (5,64,5): position (5.5, 65, 5.5), look straight down (MC pitch 90)
+    ;(bot.entity.position as Vec3).set(5.5, 65, 5.5)
+    ;(bot.entity as any).pitch = -Math.PI / 2
+    const { baritone } = makeBaritone({} as IWorldData)
+    const ctx = new MineflayerPlayerContext(baritone, bot)
+    const hit = ctx.objectMouseOver()!
+    expect(hit.getType()).toBe(HitResultType.BLOCK)
+    const blockHit = hit as unknown as { getBlockPos(): { x: number, y: number, z: number }, getDirection(): { name: string } }
+    expect(blockHit.getBlockPos().x).toBe(5)
+    expect(blockHit.getBlockPos().y).toBe(64)
+    expect(blockHit.getBlockPos().z).toBe(5)
+    expect(blockHit.getDirection().name).toBe('up')
+  })
+
   it('throws a clear error when no world data is loaded', () => {
     const bot = makeBot()
     const { baritone } = makeBaritone(null)
