@@ -42,7 +42,7 @@ import { Blocks } from '../utils/Blocks'
 import { BlockUtils } from '../api/utils/BlockUtils'
 import { BetterBlockPos } from '../api/utils/BetterBlockPos'
 import { BlockPos } from '../api/utils/BlockPos'
-import { Vec3i, type Settings } from '../api/Settings'
+import { Vec3i } from '../api/Settings'
 import { Direction } from '../api/utils/Direction'
 import { Rotation } from '../api/utils/Rotation'
 import { Vec3 } from 'vec3'
@@ -56,82 +56,15 @@ import { HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP } from '../p
 import { COST_INF } from '../api/pathing/movement/ActionCosts'
 import { CalculationContext } from '../pathing/movement/CalculationContext'
 import { BlockPlaceContext, blockForBlockItem, canSurvive as blockCanSurvive, getStateForPlacement } from '../utils/BlockPlacement'
+import { containsBlockState, valid } from '../utils/BuilderStateMatch'
 import { SchematicaHelper } from '../utils/schematic/schematica/SchematicaHelper'
 import { LitematicaHelper } from '../utils/schematic/litematica/LitematicaHelper'
+import type { BuilderContextSnapshot } from '../worker/protocol'
 
 // Re-export the builder goal classes from their upstream nesting location (BuilderProcess.*).
 export { JankyGoalComposite, GoalAdjacent, GoalPlace, GoalBreak, GoalBreakFromAbove }
 
-const ORIENTATION_PROPS: ReadonlySet<string> = new Set([
-  'axis', 'facing', 'half', 'shape', 'north', 'east', 'south', 'west', 'up', 'open'
-])
-
 const AIR_STATE = BlockState.fromName('air')
-
-function statesEqual (a: BlockState, b: BlockState): boolean {
-  return a.stateId === b.stateId
-}
-
-function sameBlockstate (settings: Settings, first: BlockState, second: BlockState): boolean {
-  if (first.getBlock().id !== second.getBlock().id) {
-    return false
-  }
-  const ignoreDirection = settings.buildIgnoreDirection.value
-  const ignoredProps = settings.buildIgnoreProperties.value
-  if (!ignoreDirection && ignoredProps.length === 0) {
-    return statesEqual(first, second)
-  }
-  const map1 = first.getProperties()
-  const map2 = second.getProperties()
-  for (const prop of Object.keys(map1)) {
-    if (
-      map1[prop] !== map2[prop] &&
-      !(ignoreDirection && ORIENTATION_PROPS.has(prop)) &&
-      !ignoredProps.includes(prop)
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-function containsBlockState (settings: Settings, states: readonly BlockState[], state: BlockState): boolean {
-  for (const testee of states) {
-    if (sameBlockstate(settings, testee, state)) {
-      return true
-    }
-  }
-  return false
-}
-
-function valid (settings: Settings, current: BlockState, desired: BlockState | null, itemVerify: boolean): boolean {
-  if (desired === null) {
-    return true
-  }
-  if (MovementHelper.isLiquidBlock(current) && settings.okIfWater.value) {
-    return true
-  }
-  if (current.isAir() && desired.isAir()) {
-    return true
-  }
-  if (current.isAir() && settings.okIfAir.value.includes(desired.getBlock().name)) {
-    return true
-  }
-  if (desired.isAir() && settings.buildIgnoreBlocks.value.includes(current.getBlock().name)) {
-    return true
-  }
-  if (!current.isAir() && settings.buildIgnoreExisting.value && !itemVerify) {
-    return true
-  }
-  const substitutes = settings.buildValidSubstitutes.value.get(desired.getBlock().name) ?? []
-  if (substitutes.includes(current.getBlock().name) && !itemVerify) {
-    return true
-  }
-  if (statesEqual(current, desired)) {
-    return true
-  }
-  return sameBlockstate(settings, current, desired)
-}
 
 function javaIntDiv (a: number, b: number): number {
   if (b === 0) {
@@ -286,6 +219,43 @@ export class BuilderCalculationContext extends CalculationContext {
       return 1
     }
     return 1
+  }
+
+  /**
+   * Freezes the schematic answers of getSchematic for the path worker's CalculationContext.
+   * The path worker has no ISchematic instance or main-thread block-state cache; the snapshot
+   * stores the desired state id for every schematic cell (or -1 when inSchematic is false).
+   */
+  snapshotBuilder (): BuilderContextSnapshot {
+    const widthX = this.schematic.widthX()
+    const heightY = this.schematic.heightY()
+    const lengthZ = this.schematic.lengthZ()
+    const schematicStates = new Int32Array(widthX * heightY * lengthZ).fill(-1)
+    const approxPlaceable = this.approxPlaceableProvider()
+    for (let y = 0; y < heightY; y++) {
+      for (let z = 0; z < lengthZ; z++) {
+        for (let x = 0; x < widthX; x++) {
+          const current = this.bsi.get0(this.originX + x, this.originY + y, this.originZ + z)
+          if (!this.schematic.inSchematic(x, y, z, current)) {
+            continue
+          }
+          const desired = this.schematic.desiredState(x, y, z, current, approxPlaceable)
+          schematicStates[(y * lengthZ + z) * widthX + x] = desired.stateId
+        }
+      }
+    }
+    return {
+      origin: [this.originX, this.originY, this.originZ],
+      widthX,
+      heightY,
+      lengthZ,
+      schematicStates,
+      placeableStateIds: this.placeable.map(state => state.stateId),
+      placeBlockCost: this.placeBlockCost,
+      hasThrowaway: this.hasThrowaway,
+      breakCorrectBlockPenaltyMultiplier: this.settings.breakCorrectBlockPenaltyMultiplier.value,
+      placeIncorrectBlockPenaltyMultiplier: this.settings.placeIncorrectBlockPenaltyMultiplier.value
+    }
   }
 }
 
@@ -1043,7 +1013,7 @@ export class BuilderProcess extends BaritoneProcessHelper implements IBuilderPro
         this.logDirect(lines.join('\n'))
       }
       if (logMissing && flowingLiquids.length > 0) {
-        this.logDirect('Unreplaceable liquids at at:')
+        this.logDirect('Unreplaceable liquids at at least:')
         this.logDirect(flowingLiquids.map(p => `${p.x} ${p.y} ${p.z}`).join('\n'))
       }
       return null

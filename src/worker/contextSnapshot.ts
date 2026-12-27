@@ -115,6 +115,14 @@ export function buildCalculationContextSnapshot (
     snapshot.allowFallIntoLava = customContext.allowFallIntoLava
     snapshot.minFallHeight = customContext.minFallHeight
     snapshot.maxFallHeightNoWater = customContext.maxFallHeightNoWater
+    snapshot.jumpPenalty = customContext.jumpPenalty
+    snapshot.backtrackCostFavoringCoefficient = customContext.backtrackCostFavoringCoefficient
+    const builderSource = customContext as CalculationContext & {
+      snapshotBuilder?: () => CalculationContextSnapshot['builder']
+    }
+    if (typeof builderSource.snapshotBuilder === 'function') {
+      snapshot.builder = builderSource.snapshotBuilder()
+    }
     if ((customContext as unknown as { forbidBlockChanges?: boolean }).forbidBlockChanges === true) {
       snapshot.forbidBlockChanges = true
     }

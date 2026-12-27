@@ -536,6 +536,33 @@ describe('BuilderProcess placement and breaking', () => {
     expect(player.getInventory().selected).toBe(0)
   })
 
+  it('evaluates trapdoor placement on a solid clicked face without throwing', () => {
+    const world = new TestWorld()
+    world.set(0, 64, 0, STONE)
+    world.set(2, 64, 0, STONE)
+    const { process, ctx, forced, settings } = setup({
+      world,
+      playerPos: { x: 0.5, y: 65, z: 0.5 },
+      items: [item('oak_trapdoor')],
+      yaw: -90,
+      selected: 0
+    })
+    settings.autoTool.value = false
+    ctx.objectLook = new BlockHitResult(new Vec3(2.5, 65, 0.5), Direction.UP, new BlockPos(2, 64, 0))
+    const trapdoor = BlockState.fromName('oak_trapdoor', {
+      facing: 'west',
+      half: 'bottom',
+      open: false,
+      powered: false,
+      waterlogged: false
+    })
+    process.build('trapdoor', oneBlockSchematic(trapdoor), new BetterBlockPos(2, 65, 0))
+    let cmd: ReturnType<typeof process.onTick> = null
+    expect(() => { cmd = process.onTick(false, true) }).not.toThrow()
+    expect(cmd).not.toBeNull()
+    expect(forced.get(Input.CLICK_RIGHT)).toBe(true)
+  })
+
   it('allowInventory asks InventoryBehavior to swap a useful main-inventory item onto the hotbar', () => {
     const items: ReturnType<typeof item>[] = new Array(36).fill(EMPTY_ITEM)
     items[0] = item('dirt')
