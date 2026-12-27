@@ -55,6 +55,21 @@ describe('BlockOptionalMetaLookup', () => {
     expect(byBlocks.has(BlockState.fromName('dirt'))).toBe(true)
   })
 
+  it('returns a copy from blocks() so mutating it does not change the lookup', () => {
+    const stone = new BlockOptionalMeta('stone')
+    const dirt = new BlockOptionalMeta('dirt')
+    const lookup = new BlockOptionalMetaLookup(stone)
+    const blocks = lookup.blocks()
+    expect(blocks).toEqual([stone])
+
+    blocks.push(dirt)
+    blocks[0] = dirt
+    expect(lookup.blocks()).toEqual([stone])
+    expect(lookup.blocks()[0]).toBe(stone)
+    expect(lookup.has(BlockState.fromName('stone'))).toBe(true)
+    expect(lookup.has(BlockState.fromName('dirt'))).toBe(false)
+  })
+
   it('formats toString like the upstream Arrays.toString list', () => {
     const lookup = new BlockOptionalMetaLookup(new BlockOptionalMeta('stone'))
     expect(lookup.toString()).toBe(

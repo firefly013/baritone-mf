@@ -16,7 +16,6 @@ import type {
   HostExploreProcess,
   HostFarmProcess,
   HostFollowProcess,
-  HostGetToBlockProcess,
   HostMineProcess
 } from '../../src/api/command/HostProcesses'
 import { ChatFormatting } from '../../src/api/command/ChatFormatting'
@@ -310,7 +309,11 @@ class FakeHost implements IBaritoneCommandHost {
   gameDirectoryValue: string | undefined
   commandManager: CommandManager | undefined
 
-  getToBlockProcessProvider?: () => HostGetToBlockProcess | undefined
+  getToBlockProcessProvider?: () => {
+    getToBlock(block: unknown): void
+    isActive(): boolean
+    blacklistClosest(): boolean
+  } | undefined
   mineProcessProvider?: () => HostMineProcess | undefined
   followProcessProvider?: () => HostFollowProcess | undefined
   farmProcessProvider?: () => HostFarmProcess | undefined
@@ -335,7 +338,7 @@ class FakeHost implements IBaritoneCommandHost {
   getWorldScanner?: () => { repack(ctx: IPlayerContext): number }
 
   getGetToBlockProcess (): IGetToBlockProcess {
-    // Commands consume the narrower HostGetToBlockProcess surface; the fake exposes only that.
+    // Commands consume getToBlock/isActive/blacklistClosest; the fake exposes only that subset.
     return this.getToBlockProcessProvider?.() as unknown as IGetToBlockProcess
   }
 
@@ -479,6 +482,7 @@ class FakeFollowProcess implements HostFollowProcess {
   readonly pickupFilters: Array<(stack: ItemLike) => boolean> = []
   followingValue: EntityLike[] | null = null
   currentFilterValue: ((entity: EntityLike) => boolean) | null = null
+  cancelCalls = 0
 
   follow (filter: (entity: EntityLike) => boolean): void {
     this.followFilters.push(filter)
@@ -495,6 +499,10 @@ class FakeFollowProcess implements HostFollowProcess {
   currentFilter (): ((entity: EntityLike) => boolean) | null {
     return this.currentFilterValue
   }
+
+  cancel (): void {
+    this.cancelCalls++
+  }
 }
 
 class FakeFarmProcess implements HostFarmProcess {
@@ -505,7 +513,7 @@ class FakeFarmProcess implements HostFarmProcess {
   }
 }
 
-class FakeGetToBlockProcess implements HostGetToBlockProcess {
+class FakeGetToBlockProcess {
   active = true
   blacklistResult = true
   blacklistCalls = 0
@@ -1148,6 +1156,24 @@ describe('click and explorefilter commands', () => {
     expect(all).toContain('data.json')
     expect(all).toContain('sub/')
     expect(manager.tabComplete('explorefilter a b')).toEqual([])
+  })
+
+  it('explorefilter headless fallback uses the settingsFile parent when getGameDirectory is absent', () => {
+    const { host, manager, explore, dir } = setup()
+    host.getGameDirectory = undefined
+    expect(host.settingsFile()).toBe(join(dir, SETTINGS_DEFAULT_NAME))
+    mkdirSync(join(dir, 'sub'))
+    writeFileSync(join(dir, 'filter.json'), '[{"x":1,"z":2}]')
+    explore.parseJson = true
+
+    expect(manager.execute('explorefilter filter.json')).toBeInstanceOf(ExploreFilterCommand)
+    expect(explore.applyCalls).toEqual([{ path: join(dir, 'filter.json'), invert: false }])
+    expect(explore.filter).toEqual([{ x: 1, z: 2 }])
+
+    expect(manager.tabComplete('explorefilter f')).toEqual(['filter.json'])
+    const all = manager.tabComplete('explorefilter ')
+    expect(all).toContain('filter.json')
+    expect(all).toContain('sub/')
   })
 })
 

@@ -6,6 +6,7 @@ import { EventState } from '../api/event/events/type/EventState'
 import { PlayerUpdateEvent } from '../api/event/events/PlayerUpdateEvent'
 import type { RotationMoveEvent } from '../api/event/events/RotationMoveEvent'
 import { TickEvent, TickType } from '../api/event/events/TickEvent'
+import type { PacketEvent } from '../api/event/events/PacketEvent'
 import type { WorldEvent } from '../api/event/events/WorldEvent'
 import type { ILookBehavior } from '../api/behavior/ILookBehavior'
 import type { IAimProcessor } from '../api/behavior/look/IAimProcessor'
@@ -420,17 +421,11 @@ export class LookBehavior extends AbstractGameEventListener implements ILookBeha
         this.output?.setMovementTarget(actual)
         if (this.target.mode === TargetMode.NONE) {
           // Just return for PRE, we still want to set target to null on POST.
-          // NONE never changes the rotation sent to the server, so keep serverRotation at the
-          // last rotation Baritone actually sent instead of overwriting it with the camera's.
-          // Residual: between targets mineflayer may send the user's camera rotation without us
-          // observing packets, so getEffectiveRotation can drift from the true server rotation;
-          // fixing that would require packet interception, which design §6.2 forbids.
           return
         }
 
         this.prevRotation = new Rotation(player.getYRot(), player.getXRot())
         this.setEntityRotation(actual.getYaw(), actual.getPitch())
-        this.serverRotation = actual
         break
       }
       case EventState.POST: {
@@ -467,6 +462,21 @@ export class LookBehavior extends AbstractGameEventListener implements ILookBeha
       default:
         break
     }
+  }
+
+  onSendPacket (event: PacketEvent): void {
+    const packet = event.getPacket() as { name?: unknown; yaw?: unknown; pitch?: unknown } | null
+    if (packet === null || typeof packet !== 'object') {
+      return
+    }
+    // ServerboundMovePlayerPacket.Rot / PosRot in minecraft-protocol 1.21.4: look / position_look.
+    if (packet.name !== 'look' && packet.name !== 'position_look') {
+      return
+    }
+    if (typeof packet.yaw !== 'number' || typeof packet.pitch !== 'number') {
+      return
+    }
+    this.serverRotation = new Rotation(packet.yaw, packet.pitch)
   }
 
   onWorldEvent (_event: WorldEvent): void {

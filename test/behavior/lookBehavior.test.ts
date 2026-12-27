@@ -4,6 +4,8 @@ import { Rotation } from '../../src/api/utils/Rotation'
 import { EventState } from '../../src/api/event/events/type/EventState'
 import { PlayerUpdateEvent } from '../../src/api/event/events/PlayerUpdateEvent'
 import { RotationMoveEvent, RotationMoveEventType } from '../../src/api/event/events/RotationMoveEvent'
+import { PacketEvent } from '../../src/api/event/events/PacketEvent'
+import { WorldEvent } from '../../src/api/event/events/WorldEvent'
 import { TickEvent, TickType } from '../../src/api/event/events/TickEvent'
 import type { IPlayerContext } from '../../src/api/utils/IPlayerContext'
 import type { PlayerLike } from '../../src/api/utils/PlayerLike'
@@ -243,7 +245,7 @@ describe('LookBehavior rotation output', () => {
     expect(look.getEffectiveRotation()).toBeNull()
   })
 
-  it('SERVER mode applies the target then restores the previous rotation', () => {
+  it('SERVER mode applies the target, restores the previous rotation and tracks the sent packet', () => {
     const { look, player } = createHarness()
     // defaults: freeLook=true, antiCheatCompatibility=true, not blockInteract -> SERVER
     player.yRot = 12
@@ -254,6 +256,17 @@ describe('LookBehavior rotation output', () => {
     look.onPlayerUpdate(new PlayerUpdateEvent(EventState.PRE))
     // target is absolute yaw 0.4; from 12 the 0.15-degree grid lands at ~0.45
     expect(player.yRot).toBeCloseTo(0.4499988555908203, 10)
+    // serverRotation is not guessed from the target; it comes from the outgoing packet.
+    expect(look.getEffectiveRotation()).toBeNull()
+    const packet = {
+      name: 'position_look',
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0.4499988555908203,
+      pitch: -0.000000059604644775390625
+    }
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, packet))
     look.onPlayerUpdate(new PlayerUpdateEvent(EventState.POST))
     expect(player.yRot).toBe(12)
     expect(player.xRot).toBe(-5)
@@ -261,7 +274,35 @@ describe('LookBehavior rotation output', () => {
 
     const effective = look.getEffectiveRotation()
     expect(effective).not.toBeNull()
-    expect(effective!.getYaw()).toBeCloseTo(0.4499988555908203, 10)
+    expect(effective!.getYaw()).toBe(packet.yaw)
+    expect(effective!.getPitch()).toBe(packet.pitch)
+  })
+
+  it('tracks the exact yaw and pitch of outgoing look and position_look packets', () => {
+    const { look } = createHarness()
+
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'look', yaw: 12.5, pitch: -3.25 }))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(12.5)
+    expect(look.getEffectiveRotation()!.getPitch()).toBe(-3.25)
+
+    const posRot = { name: 'position_look', x: 1.25, y: 64, z: -9, yaw: -170.125, pitch: 89.5 }
+    look.onSendPacket(new PacketEvent({}, EventState.POST, posRot))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
+    expect(look.getEffectiveRotation()!.getPitch()).toBe(89.5)
+
+    // ServerboundMovePlayerPacket.Pos carries no rotation and must not alter serverRotation.
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'position', x: 4, y: 65, z: 6 }))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
+    expect(look.getEffectiveRotation()!.getPitch()).toBe(89.5)
+
+    // Other packets are ignored even if they happen to carry yaw/pitch fields.
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'use_item_on', yaw: 99, pitch: 99 }))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
+    // Malformed rotation packets are ignored rather than producing NaN rotations.
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'look' }))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, null))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
   })
 
   it('NONE mode never touches the player rotation but still exposes the target', () => {
@@ -278,31 +319,69 @@ describe('LookBehavior rotation output', () => {
     expect(player.yRot).toBe(0)
   })
 
-  it('NONE mode keeps the last rotation actually sent instead of overwriting serverRotation', () => {
+  it('tracks camera movement between targets from the packets mineflayer sends', () => {
     const { look, settings, player } = createHarness()
-    // First a SERVER target sends ~0.45 (freeLook=true)
     player.yRot = 0
     player.xRot = 0
     look.updateTarget(new Rotation(0.4, 0), false)
     expect(look.getTarget()?.mode).toBe(TargetMode.SERVER)
     look.onPlayerUpdate(new PlayerUpdateEvent(EventState.PRE))
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, {
+      name: 'position_look',
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0.4499988555908203,
+      pitch: 0
+    }))
     look.onPlayerUpdate(new PlayerUpdateEvent(EventState.POST))
     const sent = look.getEffectiveRotation()
-    expect(sent).not.toBeNull()
-    expect(sent!.getYaw()).toBeCloseTo(0.4500000476837158, 10)
+    expect(sent!.getYaw()).toBe(0.4499988555908203)
 
-    // Then a NONE target; camera rotation must not become the tracked server rotation
-    settings.antiCheatCompatibility.value = false
+    // Between targets the camera moves and mineflayer sends a plain look packet; the
+    // server rotation follows the packet, so freeLook stays aligned with the server.
     player.yRot = 25
     player.xRot = -10
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'look', yaw: 25, pitch: -10 }))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(25)
+    expect(look.getEffectiveRotation()!.getPitch()).toBe(-10)
+
+    // A NONE target neither changes the player rotation nor invents a serverRotation.
+    settings.antiCheatCompatibility.value = false
+    player.yRot = 40
+    player.xRot = 5
     look.updateTarget(new Rotation(90, 0), false)
     expect(look.getTarget()?.mode).toBe(TargetMode.NONE)
     look.onPlayerUpdate(new PlayerUpdateEvent(EventState.PRE))
     look.onPlayerUpdate(new PlayerUpdateEvent(EventState.POST))
-    const stillSent = look.getEffectiveRotation()
-    expect(stillSent).not.toBeNull()
-    expect(stillSent!.getYaw()).toBeCloseTo(0.4500000476837158, 10)
-    expect(stillSent!.getPitch()).toBeCloseTo(0, 10)
+    expect(player.yRot).toBe(40)
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(25)
+    expect(look.getEffectiveRotation()!.getPitch()).toBe(-10)
+
+    // Once the camera's next packet goes out, that packet is the known server rotation.
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'position_look', yaw: 40, pitch: 5 }))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(40)
+    expect(look.getEffectiveRotation()!.getPitch()).toBe(5)
+  })
+
+  it('getEffectiveRotation defers to the player when freeLook is off', () => {
+    const { look, settings } = createHarness()
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'look', yaw: 12.5, pitch: -3.25 }))
+    expect(look.getEffectiveRotation()).not.toBeNull()
+    settings.freeLook.value = false
+    expect(look.getEffectiveRotation()).toBeNull()
+  })
+
+  it('onWorldEvent resets the tracked server rotation and target', () => {
+    const { look } = createHarness()
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'look', yaw: 12.5, pitch: -3.25 }))
+    look.updateTarget(new Rotation(0.4, 0), false)
+    expect(look.getEffectiveRotation()).not.toBeNull()
+    expect(look.getTarget()).not.toBeNull()
+
+    look.onWorldEvent(new WorldEvent(null, EventState.POST))
+    expect(look.getEffectiveRotation()).toBeNull()
+    expect(look.getTarget()).toBeNull()
   })
 
   it('rotates movement through onPlayerRotationMove', () => {

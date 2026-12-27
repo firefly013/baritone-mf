@@ -381,6 +381,48 @@ describe('GameEventHandler', () => {
     expect(calls).toEqual([])
   })
 
+  it('dispatches send and receive PacketEvents unchanged to all listeners in order', () => {
+    const { baritone } = makeHost()
+    const handler = new GameEventHandler(baritone)
+    const seen: Array<{ listener: string, kind: string, event: PacketEvent }> = []
+    handler.registerEventListener({
+      onSendPacket: (event) => seen.push({ listener: 'a', kind: 'send', event }),
+      onReceivePacket: (event) => seen.push({ listener: 'a', kind: 'receive', event })
+    })
+    handler.registerEventListener({
+      onSendPacket: (event) => seen.push({ listener: 'b', kind: 'send', event }),
+      onReceivePacket: (event) => seen.push({ listener: 'b', kind: 'receive', event })
+    })
+
+    const network = { name: 'connection' }
+    const sendPayload = { name: 'position_look', x: 0, y: 64, z: 0, yaw: 12.5, pitch: -3.25 }
+    const sendEvent = new PacketEvent(network, EventState.PRE, sendPayload)
+    handler.onSendPacket(sendEvent)
+
+    const receivePayload = { name: 'position', x: 1, y: 65, z: 2 }
+    const receiveEvent = new PacketEvent(network, EventState.POST, receivePayload)
+    handler.onReceivePacket(receiveEvent)
+
+    expect(seen.map(entry => `${entry.listener}:${entry.kind}`)).toEqual([
+      'a:send',
+      'b:send',
+      'a:receive',
+      'b:receive'
+    ])
+    for (const entry of seen.filter(e => e.kind === 'send')) {
+      expect(entry.event).toBe(sendEvent)
+      expect(entry.event.getNetworkManager()).toBe(network)
+      expect(entry.event.getState()).toBe(EventState.PRE)
+      expect(entry.event.getPacket()).toBe(sendPayload)
+    }
+    for (const entry of seen.filter(e => e.kind === 'receive')) {
+      expect(entry.event).toBe(receiveEvent)
+      expect(entry.event.getNetworkManager()).toBe(network)
+      expect(entry.event.getState()).toBe(EventState.POST)
+      expect(entry.event.getPacket()).toBe(receivePayload)
+    }
+  })
+
   it('dispatches remaining event types to listeners', () => {
     const { baritone } = makeHost()
     const handler = new GameEventHandler(baritone)

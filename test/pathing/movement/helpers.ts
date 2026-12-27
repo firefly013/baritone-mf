@@ -11,8 +11,9 @@ import { AABB } from '../../../src/api/utils/AABB'
 import type { ClipOptions, WorldLike } from '../../../src/api/utils/WorldLike'
 import type { WorldBorderLike } from '../../../src/api/utils/WorldBorderLike'
 import type { PlayerLike, ItemLike, InventoryLike, FoodDataLike, AbilitiesLike, EffectInstanceLike } from '../../../src/api/utils/PlayerLike'
-import type { IPlayerController } from '../../../src/api/utils/IPlayerController'
+import type { IPlayerController, ClickType } from '../../../src/api/utils/IPlayerController'
 import type { IBaritone } from '../../../src/api/IBaritone'
+import { InventoryBehavior } from '../../../src/behavior/InventoryBehavior'
 import type { IWorldData } from '../../../src/api/cache/IWorldData'
 import type { ICachedWorld } from '../../../src/api/cache/ICachedWorld'
 import type { IWaypointCollection } from '../../../src/api/cache/IWaypointCollection'
@@ -303,11 +304,14 @@ export function fakeWorldData (opts: { dimension?: DimensionInfo } = {}): IWorld
 export class TestController implements IPlayerController {
   setDestroyDelay (_delay: number): void {}
   reach = 4.5
+  readonly windowClickCalls: Array<{ windowId: number, slotId: number, mouseButton: number, clickType: ClickType }> = []
   syncHeldItem (): void {}
   hasBrokenBlock (): boolean { return false }
   onPlayerDamageBlock (): boolean { return false }
   resetBlockRemoving (): void {}
-  windowClick (): void {}
+  windowClick (windowId: number, slotId: number, mouseButton: number, clickType: ClickType): void {
+    this.windowClickCalls.push({ windowId, slotId, mouseButton, clickType })
+  }
   getGameType (): 'survival' { return 'survival' }
   processRightClickBlock (): 'SUCCESS' { return 'SUCCESS' }
   processRightClick (): 'SUCCESS' { return 'SUCCESS' }
@@ -354,6 +358,7 @@ export interface TestBaritoneHooks {
   inputHandler?: IInputOverrideHandler
   lookBehavior?: ILookBehavior
   pathingBehavior?: IPathingBehavior
+  inventoryBehavior?: InventoryBehavior
 }
 
 export function makeTestBaritone (ctx: TestContext, hooks: TestBaritoneHooks = {}): IBaritone {
@@ -393,12 +398,14 @@ export function makeTestBaritone (ctx: TestContext, hooks: TestBaritoneHooks = {
     forceCancel: () => {}
   } as unknown as IPathingBehavior
   const logs: string[] = []
+  let inventoryBehavior: InventoryBehavior | null = null
   const baritone = {
     settings: () => ctx.settings(),
     getPlayerContext: () => ctx,
     getInputOverrideHandler: () => inputHandler,
     getLookBehavior: () => lookBehavior,
     getPathingBehavior: () => pathingBehavior,
+    getInventoryBehavior: () => inventoryBehavior!,
     logDirect: (m: string) => logs.push(m),
     logNotification: (m: string) => logs.push(m),
     logDebug: (m: string) => logs.push(m),
@@ -406,5 +413,7 @@ export function makeTestBaritone (ctx: TestContext, hooks: TestBaritoneHooks = {
     _lookTargets: lookTargets,
     _inputs: inputs
   }
-  return baritone as unknown as IBaritone
+  const instance = baritone as unknown as IBaritone
+  inventoryBehavior = hooks.inventoryBehavior ?? new InventoryBehavior(instance)
+  return instance
 }

@@ -155,6 +155,19 @@ describe('CalculationContext', () => {
     expect(setup({ settings: s2, player: mainInv }).context.hasThrowaway).toBe(false)
   })
 
+  it('hasThrowaway delegates to InventoryBehavior so allowInventory finds main-inventory throwaways', () => {
+    const player = new TestPlayer({ items: [] })
+    const invItems = (player.getInventory() as unknown as { items: import('../../../src/api/utils/PlayerLike').ItemLike[] }).items
+    invItems[9] = item('dirt')
+
+    const settings = new Settings()
+    const ctx = new TestContext({ world: new TestWorld(), player, settings, worldData: fakeWorldData() })
+    expect(new CalculationContext(makeTestBaritone(ctx)).hasThrowaway).toBe(false)
+
+    settings.allowInventory.value = true
+    expect(new CalculationContext(makeTestBaritone(ctx)).hasThrowaway).toBe(true)
+  })
+
   it('hasWaterBucket requires a hotbar water bucket and non-ultraWarm dimension', () => {
     const player = new TestPlayer({ items: [item('water_bucket')] })
     expect(setup({ player }).context.hasWaterBucket).toBe(true)

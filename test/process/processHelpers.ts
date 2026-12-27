@@ -25,6 +25,7 @@ import type { ILookBehavior } from '../../src/api/behavior/ILookBehavior'
 import type { IPathingBehavior } from '../../src/api/behavior/IPathingBehavior'
 import type { IAimProcessor } from '../../src/api/behavior/look/IAimProcessor'
 import { TestController, TestPlayer } from '../pathing/movement/helpers'
+import { InventoryBehavior } from '../../src/behavior/InventoryBehavior'
 
 export const AIR = BlockState.fromName('air')
 
@@ -463,8 +464,14 @@ export function makeFakeBaritone (opts: FakeBaritoneOptions): FakeBaritoneResult
   if (opts.builder !== undefined) {
     host.getBuilderProcess = () => opts.builder
   }
+  const baritone = host as unknown as IBaritone
+  if (opts.inventory === undefined) {
+    // Movement/backfill placement goes through InventoryBehavior like the real Baritone.
+    const inventory = new InventoryBehavior(baritone)
+    host.getInventoryBehavior = () => inventory
+  }
   return {
-    baritone: host as unknown as IBaritone,
+    baritone,
     input,
     look,
     pathing,

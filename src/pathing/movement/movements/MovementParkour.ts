@@ -17,7 +17,7 @@ import {
   SPRINT_ONE_BLOCK_COST
 } from '../../../api/pathing/movement/ActionCosts'
 import type { Settings } from '../../../api/Settings'
-import { hasGenericThrowaway } from '../InventoryHelper'
+import { getInventoryBehavior } from '../InventoryHelper'
 import type { BlockState } from '../../../utils/BlockState'
 
 const EMPTY: BetterBlockPos[] = []
@@ -299,7 +299,7 @@ export class MovementParkour extends Movement {
       if (this.ctx.playerFeet().equals(this.src.relative(this.direction)) ||
         this.ctx.player().position().y - this.src.y > 0.0001) {
         if (this.baritone.settings().allowPlace.value // see PR #3775
-          && hasGenericThrowaway(this.ctx.player(), this.baritone.settings())
+          && getInventoryBehavior(this.baritone).hasGenericThrowaway()
           && !MovementHelper.canWalkOn(this.ctx, this.dest.below())
           && !this.ctx.player().onGround()
           && MovementHelper.attemptToPlaceABlock(state, this.baritone, this.dest.below(), true, false) === PlaceResult.READY_TO_PLACE

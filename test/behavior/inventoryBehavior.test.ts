@@ -34,7 +34,7 @@ function emptyItem (): ItemLike {
   return { type: 0, name: 'air', count: 0, enchantments: [], isEmpty: () => true, getDamageValue: () => 0, getMaxDamage: () => 0 }
 }
 
-function setup (opts: { pathing?: boolean } = {}) {
+function setup (opts: { pathing?: boolean; stationary?: () => boolean } = {}) {
   const settings = new Settings()
   settings.allowInventory.value = true
   settings.acceptableThrowawayItems.value = ['dirt']
@@ -75,6 +75,7 @@ function setup (opts: { pathing?: boolean } = {}) {
     settings: () => settings,
     getPlayerContext: () => ctx,
     getPathingBehavior: () => ({ isPathing: () => opts.pathing ?? false }),
+    getInventoryPauserProcess: () => ({ stationaryForInventoryMove: () => opts.stationary?.() ?? true }),
     logDirect: (m: string) => logs.push(m),
     logNotification: (m: string) => logs.push(m),
     logDebug: (m: string) => logs.push(m)
@@ -143,6 +144,73 @@ describe('InventoryBehavior', () => {
     expect(behavior.throwaway(true, s => s.name === 'dirt')).toBe(true)
     expect(clicks).toEqual([{ windowId: 0, slotId: 20, mouseButton: 7, clickType: 'SWAP' }])
     expect(getSelected()).toBe(7)
+  })
+
+  it('prefers a hotbar throwaway over a main-inventory copy', () => {
+    const { behavior, items, clicks, getSelected } = setup()
+    items[4] = item('dirt')
+    items[20] = item('dirt')
+    behavior.ticksSinceLastInventoryMove = 5
+    expect(behavior.throwaway(true, s => s.name === 'dirt')).toBe(true)
+    expect(getSelected()).toBe(4)
+    expect(clicks).toEqual([])
+  })
+
+  it('does not request a swap when select is false', () => {
+    const { behavior, items, clicks, getSelected } = setup()
+    items[20] = item('dirt')
+    behavior.ticksSinceLastInventoryMove = 5
+    expect(behavior.throwaway(false, s => s.name === 'dirt')).toBe(true)
+    expect(clicks).toEqual([])
+    expect(getSelected()).toBe(0)
+  })
+
+  it('keeps the offhand rules: selects an empty hotbar slot instead of swapping in main inventory', () => {
+    const { behavior, items, offhand, clicks, getSelected } = setup()
+    items[20] = item('dirt')
+    offhand[0] = item('dirt')
+    behavior.ticksSinceLastInventoryMove = 5
+    expect(behavior.throwaway(true, s => s.name === 'dirt')).toBe(true)
+    expect(getSelected()).toBe(0)
+    expect(clicks).toEqual([])
+  })
+
+  it('returns false for an offhand match when no hotbar slot is empty or a pickaxe and allowInventory is off', () => {
+    const { behavior, settings, items, offhand, clicks } = setup()
+    settings.allowInventory.value = false
+    for (let i = 0; i < 9; i++) items[i] = item('stone')
+    offhand[0] = item('dirt')
+    expect(behavior.throwaway(true, s => s.name === 'dirt')).toBe(false)
+    expect(clicks).toEqual([])
+  })
+
+  it('defers a swap until ticksBetweenInventoryMoves and replays it on the next tick', () => {
+    const { behavior, items, clicks, getSelected } = setup()
+    items[20] = item('dirt')
+    // ticksSinceLastInventoryMove starts at 0, default ticksBetweenInventoryMoves is 1.
+    expect(behavior.throwaway(true, s => s.name === 'dirt')).toBe(true)
+    expect(clicks).toEqual([])
+    expect(getSelected()).toBe(7)
+    expect(behavior.lastTickRequestedMove).toEqual([20, 7])
+
+    behavior.onTick(tickIn())
+    expect(clicks).toEqual([{ windowId: 0, slotId: 20, mouseButton: 7, clickType: 'SWAP' }])
+    expect(behavior.lastTickRequestedMove).toBeNull()
+  })
+
+  it('honors inventoryMoveOnlyIfStationary and retries once stationary', () => {
+    let stationary = false
+    const { behavior, settings, items, clicks } = setup({ stationary: () => stationary })
+    settings.inventoryMoveOnlyIfStationary.value = true
+    behavior.ticksSinceLastInventoryMove = 5
+    items[20] = item('dirt')
+    expect(behavior.throwaway(true, s => s.name === 'dirt')).toBe(true)
+    expect(clicks).toEqual([])
+    expect(behavior.lastTickRequestedMove).toEqual([20, 7])
+
+    stationary = true
+    behavior.onTick(tickIn())
+    expect(clicks).toEqual([{ windowId: 0, slotId: 20, mouseButton: 7, clickType: 'SWAP' }])
   })
 
   it('hasGenericThrowaway detects acceptable items anywhere in the inventory', () => {

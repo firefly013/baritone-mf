@@ -4,7 +4,6 @@
 // headless port's entity/item/block types. The concrete Phase 2B processes satisfy them
 // structurally, so the command host can return them directly for Task 18 wiring.
 
-import type { BlockOptionalMeta } from '../utils/BlockOptionalMeta'
 import type { BlockOptionalMetaLookup } from '../utils/BlockOptionalMetaLookup'
 import type { BlockPos } from '../utils/BlockPos'
 import type { EntityLike } from '../utils/EntityLike'
@@ -26,6 +25,7 @@ export interface HostFollowProcess {
   pickup(filter: ItemFilter): void
   following(): EntityLike[] | null
   currentFilter(): EntityFilter | null
+  cancel(): void
 }
 
 /** Mirrors baritone.api.process.IFarmProcess. */
@@ -37,11 +37,4 @@ export interface HostFarmProcess {
 export interface HostExploreProcess {
   explore(centerX: number, centerZ: number): void
   applyJsonFilter(path: string, invert: boolean): void
-}
-
-/** Mirrors baritone.api.process.IGetToBlockProcess. */
-export interface HostGetToBlockProcess {
-  getToBlock(block: BlockOptionalMeta): void
-  isActive(): boolean
-  blacklistClosest(): boolean
 }

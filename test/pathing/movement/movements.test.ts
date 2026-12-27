@@ -30,7 +30,9 @@ import { MovementDownward } from '../../../src/pathing/movement/movements/Moveme
 import { MovementFall } from '../../../src/pathing/movement/movements/MovementFall'
 import { MovementParkour } from '../../../src/pathing/movement/movements/MovementParkour'
 import { MovementPillar } from '../../../src/pathing/movement/movements/MovementPillar'
-import { TestContext, TestPlayer, TestWorld, fakeWorldData, makeTestBaritone, item } from './helpers'
+import { MovementState } from '../../../src/pathing/movement/MovementState'
+import { getInventoryBehavior } from '../../../src/pathing/movement/InventoryHelper'
+import { EMPTY_ITEM, TestContext, TestPlayer, TestWorld, fakeWorldData, makeTestBaritone, item } from './helpers'
 
 const STONE_MINING = 150 + 2 // 1 / (50 / 7500) + blockBreakAdditionalPenalty
 
@@ -581,5 +583,39 @@ describe('MovementPillar', () => {
     world.set(0, 2, 0, 'stone')
     const expected = JUMP_ONE_BLOCK_COST + settings.blockPlacementPenalty.value + 2 + STONE_MINING
     expect(MovementPillar.cost(context, 0, 0, 0)).toBeCloseTo(expected, 8)
+  })
+
+  it('selectThrowawayForLocation swaps a main-inventory block into hotbar slot 7 when allowInventory is on', () => {
+    const settings = new Settings()
+    settings.allowInventory.value = true
+    const items = Array.from({ length: 36 }, () => EMPTY_ITEM)
+    items[20] = item('dirt')
+    const player = new TestPlayer({ pos: { x: 0.5, y: 0, z: 0.5 }, items })
+    const world = new TestWorld()
+    world.set(0, -1, 0, 'stone')
+    const e = env({ settings, player, world })
+    getInventoryBehavior(e.baritone).ticksSinceLastInventoryMove = 1
+
+    const movement = new MovementPillar(e.baritone, new BetterBlockPos(0, 0, 0), new BetterBlockPos(0, 1, 0))
+    const state = new MovementState().setStatus(MovementStatus.RUNNING)
+    expect(movement.updateState(state).getStatus()).toBe(MovementStatus.RUNNING)
+    expect(player.getInventory().selected).toBe(7)
+    expect(e.ctx._controller.windowClickCalls).toEqual([
+      { windowId: 0, slotId: 20, mouseButton: 7, clickType: 'SWAP' }
+    ])
+  })
+
+  it('returns UNREACHABLE when the only throwaway is in main inventory and allowInventory is off', () => {
+    const items = Array.from({ length: 36 }, () => EMPTY_ITEM)
+    items[20] = item('dirt')
+    const player = new TestPlayer({ pos: { x: 0.5, y: 0, z: 0.5 }, items })
+    const world = new TestWorld()
+    world.set(0, -1, 0, 'stone')
+    const e = env({ player, world })
+
+    const movement = new MovementPillar(e.baritone, new BetterBlockPos(0, 0, 0), new BetterBlockPos(0, 1, 0))
+    const state = new MovementState().setStatus(MovementStatus.RUNNING)
+    expect(movement.updateState(state).getStatus()).toBe(MovementStatus.UNREACHABLE)
+    expect(e.ctx._controller.windowClickCalls).toEqual([])
   })
 })

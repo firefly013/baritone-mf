@@ -15,8 +15,12 @@ import type { IBaritone } from '../api/IBaritone'
 import type { ItemLike } from '../api/utils/PlayerLike'
 import type { BlockDef } from '../utils/BlockState'
 
+function normalize (name: string): string {
+  return name.startsWith('minecraft:') ? name.slice(10) : name
+}
+
 function isPickaxeItem (item: ItemLike): boolean {
-  return item.name.endsWith('_pickaxe')
+  return normalize(item.name).endsWith('_pickaxe')
 }
 
 interface InventoryPauserHook {
@@ -128,9 +132,9 @@ export class InventoryBehavior extends Behavior {
   private firstValidThrowaway (): number {
     // TODO offhand idk
     const items = this.ctx.player().getInventory().items
-    const acceptable = this.baritone.settings().acceptableThrowawayItems.value
+    const acceptable = this.baritone.settings().acceptableThrowawayItems.value.map(normalize)
     for (let i = 0; i < items.length; i++) {
-      if (acceptable.includes(items[i]!.name)) {
+      if (acceptable.includes(normalize(items[i]!.name))) {
         return i
       }
     }
@@ -165,7 +169,8 @@ export class InventoryBehavior extends Behavior {
 
   hasGenericThrowaway (): boolean {
     for (const itemName of this.baritone.settings().acceptableThrowawayItems.value) {
-      if (this.throwaway(false, stack => stack.name === itemName)) {
+      const target = normalize(itemName)
+      if (this.throwaway(false, stack => normalize(stack.name) === target)) {
         return true
       }
     }
@@ -207,7 +212,8 @@ export class InventoryBehavior extends Behavior {
       return true
     }
     for (const itemName of this.baritone.settings().acceptableThrowawayItems.value) {
-      if (this.throwaway(select, stack => stack.name === itemName)) {
+      const target = normalize(itemName)
+      if (this.throwaway(select, stack => normalize(stack.name) === target)) {
         return true
       }
     }
@@ -231,7 +237,8 @@ export class InventoryBehavior extends Behavior {
         return true
       }
     }
-    if (desired(inventory.offhand[0]!)) {
+    const offhand = inventory.offhand[0]
+    if (offhand !== undefined && desired(offhand)) {
       // main hand takes precedence over off hand
       // that means that if we have block A selected in main hand and block B in off hand, right clicking places block B
       // we've already checked above ^ and the main hand can't possible have an acceptablethrowawayitem

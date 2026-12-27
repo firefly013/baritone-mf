@@ -21,7 +21,8 @@ import { ToolSet } from '../../utils/ToolSet'
 import { BetterWorldBorder } from '../../utils/BetterWorldBorder'
 import { PrecomputedData } from '../precompute/PrecomputedData'
 import { MovementHelper } from './MovementHelper'
-import { hasGenericThrowaway, findSlotMatchingItem, isHotbarSlot } from './InventoryHelper'
+import { findSlotMatchingItem, isHotbarSlot } from './InventoryHelper'
+import { InventoryBehavior } from '../../behavior/InventoryBehavior'
 import { COST_INF, WALK_ONE_BLOCK_COST, WALK_ONE_IN_WATER_COST, SWIM_ONE_BLOCK_COST } from '../../api/pathing/movement/ActionCosts'
 import { isUltraWarm as dimensionIsUltraWarm, type DimensionInfo } from '../../cache/DimensionInfo'
 
@@ -125,7 +126,11 @@ export class CalculationContext {
     const player = ctx.player()
     const toolSet = new ToolSet(player, settings)
 
-    const hasThrowaway = settings.allowPlace.value && hasGenericThrowaway(player, settings)
+    // Upstream: ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway(). The path
+    // worker builds a bare IBaritone without the behavior accessor, so construct the same
+    // InventoryBehavior around its snapshot player context instead of duplicating the rule.
+    const inventoryBehavior = baritone.getInventoryBehavior?.() ?? new InventoryBehavior(baritone)
+    const hasThrowaway = settings.allowPlace.value && inventoryBehavior.hasGenericThrowaway()
     const waterBucketSlot = findSlotMatchingItem(player, 'water_bucket')
     const hasWaterBucket = settings.allowWaterBucketFall.value &&
       isHotbarSlot(waterBucketSlot) &&

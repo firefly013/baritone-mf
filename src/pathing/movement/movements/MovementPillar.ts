@@ -14,7 +14,7 @@ import { MovementHelper } from '../MovementHelper'
 import { MovementState, MovementTarget } from '../MovementState'
 import type { CalculationContext } from '../CalculationContext'
 import { COST_INF, JUMP_ONE_BLOCK_COST, LADDER_UP_ONE_COST } from '../../../api/pathing/movement/ActionCosts'
-import { selectThrowawayForLocation } from '../InventoryHelper'
+import { getInventoryBehavior } from '../InventoryHelper'
 import type { BlockState } from '../../../utils/BlockState'
 
 export class MovementPillar extends Movement {
@@ -154,7 +154,7 @@ export class MovementPillar extends Movement {
       return state
     } else {
       // Get ready to place a throwaway block
-      if (!selectThrowawayForLocation(this.baritone, true, this.src.x, this.src.y, this.src.z)) {
+      if (!getInventoryBehavior(this.baritone).selectThrowawayForLocation(true, this.src.x, this.src.y, this.src.z)) {
         return state.setStatus(MovementStatus.UNREACHABLE)
       }
 

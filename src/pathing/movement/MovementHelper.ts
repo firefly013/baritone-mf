@@ -7,7 +7,6 @@
 // - `instanceof XxxBlock` checks become 1.21.4 block-name predicates.
 // - Optional<Rotation>/Optional<T> become T | null.
 // - The world border comes from BlockStateInterface#worldBorder (built from WorldLike#getWorldBorder).
-// - attemptToPlaceABlock uses InventoryHelper (temporary stand-in for InventoryBehavior, Task 17).
 
 import { Vec3 } from 'vec3'
 import { BlockState, type BlockDef } from '../../utils/BlockState'
@@ -52,7 +51,7 @@ import {
   possiblyFlowing as semanticsPossiblyFlowing
 } from '../../utils/BlockSemantics'
 import type { CalculationContext } from './CalculationContext'
-import { selectThrowawayForLocation } from './InventoryHelper'
+import { getInventoryBehavior } from './InventoryHelper'
 import type { EquipmentSlot, ItemLike, PlayerLike } from '../../api/utils/PlayerLike'
 
 export enum PlaceResult {
@@ -1009,7 +1008,7 @@ export class MovementHelper {
     for (let i = 0; i < 5; i++) {
       const against1 = placeAt.relative(HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP[i]!)
       if (MovementHelper.canPlaceAgainst(ctx, against1)) {
-        if (!selectThrowawayForLocation(baritone, false, placeAt.getX(), placeAt.getY(), placeAt.getZ())) {
+        if (!getInventoryBehavior(baritone).selectThrowawayForLocation(false, placeAt.getX(), placeAt.getY(), placeAt.getZ())) {
           baritone.logDebug('bb pls get me some blocks. dirt, netherrack, cobble')
           state.setStatus(MovementStatus.UNREACHABLE)
           return PlaceResult.NO_OPTION
@@ -1047,7 +1046,7 @@ export class MovementHelper {
         if (wouldSneak) {
           state.setInput(Input.SNEAK, true)
         }
-        selectThrowawayForLocation(baritone, true, placeAt.getX(), placeAt.getY(), placeAt.getZ())
+        getInventoryBehavior(baritone).selectThrowawayForLocation(true, placeAt.getX(), placeAt.getY(), placeAt.getZ())
         return PlaceResult.READY_TO_PLACE
       }
     }
@@ -1055,7 +1054,7 @@ export class MovementHelper {
       if (wouldSneak) {
         state.setInput(Input.SNEAK, true)
       }
-      selectThrowawayForLocation(baritone, true, placeAt.getX(), placeAt.getY(), placeAt.getZ())
+      getInventoryBehavior(baritone).selectThrowawayForLocation(true, placeAt.getX(), placeAt.getY(), placeAt.getZ())
       return PlaceResult.ATTEMPTING
     }
     return PlaceResult.NO_OPTION
