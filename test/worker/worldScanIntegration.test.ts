@@ -88,6 +88,24 @@ describe('real worker world scan integration', () => {
         new BlockPos(37, 64, 3)
       ])
       expect(outcome.dropped).toEqual([])
+
+      // Evicting the cached chunk removes it from the real scan worker too.
+      client.cacheChunkEvict(2, 0)
+      const afterEvict = await client.scan({
+        filter: [
+          { block: 'diamond_ore', stateIds: [DIAMOND_ORE.stateId] },
+          { block: 'chest', stateIds: [CHEST.stateId] }
+        ],
+        max: 64,
+        alreadyKnown: [],
+        blacklist: [],
+        dropped: [],
+        context
+      })
+      expect(afterEvict.locations).toEqual([
+        new BlockPos(5, 64, 5),
+        new BlockPos(6, 64, 6)
+      ])
     } finally {
       await client.terminate()
     }

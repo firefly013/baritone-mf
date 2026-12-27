@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { handleScanRequest } from '../../src/worker/worldScan'
 import { buildWorldScanRequest, resolveScanWorker } from '../../src/worker/scanRequest'
@@ -6,6 +9,7 @@ import { PathWorkerClient, type PathWorkerLike, type PathScanRequest } from '../
 import { MineProcess } from '../../src/process/MineProcess'
 import { CalculationContext } from '../../src/pathing/movement/CalculationContext'
 import { CachedChunk } from '../../src/cache/CachedChunk'
+import { CachedRegion } from '../../src/cache/CachedRegion'
 import { ChunkPacker } from '../../src/cache/ChunkPacker'
 import { chunkToCacheMessage } from '../../src/worker/cacheSerialize'
 import { Settings } from '../../src/api/Settings'
@@ -168,6 +172,25 @@ function coords (positions: BlockPos[]): BlockCoord[] {
   return positions.map(p => [p.x, p.y, p.z])
 }
 
+function cacheMessageFor (
+  chunkX: number,
+  chunkZ: number,
+  blocks: Array<[number, number, number, BlockState]>
+): ReturnType<typeof chunkToCacheMessage> {
+  return chunkToCacheMessage(ChunkPacker.packChunk(
+    cachedSnapshotWith(chunkX, chunkZ, blocks),
+    { name: 'overworld', logicalHeight: 384, minY: FLAT_MIN_Y }
+  ))
+}
+
+async function waitFor (predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (predicate()) return
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  throw new Error('waitFor timed out')
+}
+
 describe('worker world scan', () => {
   it('matches main-thread MineProcess.searchWorld for loaded, cached, dropped, blacklisted and alreadyKnown positions', () => {
     const settings = new Settings()
@@ -245,6 +268,39 @@ describe('worker world scan', () => {
     expect(flat).not.toContain('-3,64,2')
     expect(flat).not.toContain('9,64,9')
     expect(result.dropped).toEqual([[30, 64, 30]])
+  })
+
+  it('loads uncached tracked regions from cacheDirectory on the worker thread and keeps them ephemeral', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'baritone-scan-disk-'))
+    try {
+      const region = new CachedRegion(0, 0, FLAT_DIMENSION)
+      region.packChunk(cachedSnapshotWith(0, 0, [[5, 64, 5, CHEST]]), FLAT_DIMENSION)
+      region.save(dir)
+      const state: PathWorkerState = {
+        mirror: new WorldMirror(FLAT_MIN_Y, FLAT_HEIGHT),
+        cachedWorld: new MirrorCachedWorld(FLAT_DIMENSION),
+        settings: new Settings()
+      }
+      const result = handleScanRequest({
+        type: 'scan',
+        id: 9,
+        filter: [{ block: 'chest', stateIds: [CHEST.stateId] }],
+        max: 64,
+        alreadyKnown: [],
+        blacklist: [],
+        dropped: [],
+        context: makeScanContextSnapshot(),
+        dimension: FLAT_DIMENSION,
+        cacheDirectory: dir
+      }, state) as ScanResultMessage
+      expect(result.type).toBe('scanResult')
+      expect(result.locations).toEqual([[5, 64, 5]])
+      // Disk-preloaded regions are ephemeral for the scan (mirror memory drops afterwards).
+      expect(state.cachedWorld.chunkCount).toBe(0)
+      expect(state.cachedWorld.regionCount).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('threads the GetToBlock breakCostMultiplier override through the scan request', () => {
@@ -338,6 +394,8 @@ function makeFakePathWorker (state: PathWorkerState, options: { runScan?: boolea
         case 'chunkUnload': state.mirror.applyChunkUnload(message); return
         case 'blockUpdate': state.mirror.applyBlockUpdate(message); return
         case 'cacheChunk': state.cachedWorld.putChunk(message); return
+        case 'cacheChunkEvict': state.cachedWorld.evictChunk(message.chunkX, message.chunkZ); return
+        case 'cacheRegionEvict': state.cachedWorld.evictRegion(message.regionX, message.regionZ); return
         case 'scan': {
           if (!runScan) return
           const result = handleScanRequest(message, state)
@@ -488,6 +546,7 @@ describe('PathWorkerClient scan worker', () => {
       dropped: [],
       context: makeScanContextSnapshot()
     })
+    await waitFor(() => firstScan.posted.some(m => m.type === 'scan'))
     firstScan.emitEvent('exit', 2)
     await expect(pending).rejects.toThrow('scan worker exited with code 2')
 
@@ -524,6 +583,7 @@ describe('PathWorkerClient scan worker', () => {
       dropped: [],
       context: makeScanContextSnapshot()
     })
+    await waitFor(() => scanFake.posted.some(m => m.type === 'scan'))
     const message = scanFake.posted.find(m => m.type === 'scan') as ScanRequestMessage
     scanFake.emit({ type: 'scanResult', id: message.id + 123, locations: [[1, 2, 3]], dropped: [] } satisfies WorkerToMainMessage)
     scanFake.emit({ type: 'scanResult', id: message.id, locations: [[1, 2, 3]], dropped: [[4, 5, 6]] })
@@ -542,6 +602,204 @@ describe('PathWorkerClient scan worker', () => {
     })
     await client.terminate()
     await expect(pending2).rejects.toThrow('terminated')
+  })
+
+  it('propagates cache chunk and region evictions to both workers and drops replay state', async () => {
+    const pathState = makeWorkerState([])
+    const scanState = makeWorkerState([])
+    const pathFake = makeFakePathWorker(pathState)
+    const scanFake = makeFakePathWorker(scanState)
+    const client = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => pathFake.worker,
+      createScanWorker: () => scanFake.worker
+    })
+    const msg0 = cacheMessageFor(0, 0, [[5, 64, 5, CHEST]])
+    const msgRegion1 = cacheMessageFor(32, 0, [[5, 64, 3, CHEST]])
+    client.cacheChunk(msg0)
+    client.cacheChunk(msgRegion1)
+    const filter = [{ block: 'chest', stateIds: [CHEST.stateId] }]
+    const scanRequest: PathScanRequest = {
+      filter,
+      max: 64,
+      alreadyKnown: [],
+      blacklist: [],
+      dropped: [],
+      context: makeScanContextSnapshot()
+    }
+    expect((await client.scan(scanRequest)).locations).toEqual([
+      new BlockPos(5, 64, 5),
+      new BlockPos(517, 64, 3)
+    ])
+    expect(pathState.cachedWorld.chunkCount).toBe(2)
+    expect(scanState.cachedWorld.chunkCount).toBe(2)
+
+    client.cacheChunkEvict(0, 0)
+    expect(pathState.cachedWorld.chunkCount).toBe(1)
+    expect(scanState.cachedWorld.chunkCount).toBe(1)
+    expect((await client.scan(scanRequest)).locations).toEqual([new BlockPos(517, 64, 3)])
+
+    client.cacheChunk(msg0)
+    expect(pathState.cachedWorld.chunkCount).toBe(2)
+    client.cacheRegionEvict(0, 0)
+    expect(pathState.cachedWorld.chunkCount).toBe(1)
+    expect(scanState.cachedWorld.chunkCount).toBe(1)
+    expect((await client.scan(scanRequest)).locations).toEqual([new BlockPos(517, 64, 3)])
+
+    client.cacheRegionEvict(1, 0)
+    expect(pathState.cachedWorld.chunkCount).toBe(0)
+    expect(scanState.cachedWorld.chunkCount).toBe(0)
+    expect(scanState.cachedWorld.regionCount).toBe(0)
+    expect((await client.scan(scanRequest)).locations).toEqual([])
+    await client.terminate()
+
+    // Eviction before the lazy scan worker exists drops replay state too.
+    const replayScanState = makeWorkerState([])
+    const replayScan = makeFakePathWorker(replayScanState)
+    const replayClient = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => makeFakePathWorker(makeWorkerState([])).worker,
+      createScanWorker: () => replayScan.worker
+    })
+    replayClient.cacheChunk(cacheMessageFor(0, 0, [[5, 64, 5, CHEST]]))
+    replayClient.cacheChunkEvict(0, 0)
+    replayClient.cacheChunk(cacheMessageFor(1, 0, [[5, 64, 5, CHEST]]))
+    replayClient.cacheRegionEvict(0, 0)
+    expect((await replayClient.scan(scanRequest)).locations).toEqual([])
+    expect(replayScanState.cachedWorld.chunkCount).toBe(0)
+    await replayClient.terminate()
+  })
+
+  it('queues live updates and evictions during async replay and applies them before the scan', async () => {
+    const pathState = makeWorkerState([])
+    const scanState = makeWorkerState([])
+    const pathFake = makeFakePathWorker(pathState)
+    const scanFake = makeFakePathWorker(scanState)
+    const client = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => pathFake.worker,
+      createScanWorker: () => scanFake.worker
+    })
+    // More than one replay batch forces several ticks before scanReady, exercising the live queue.
+    for (let i = 0; i < 12; i++) {
+      client.chunkLoad(snapshotWith(i, 0, []))
+    }
+    client.cacheChunk(cacheMessageFor(0, 0, [[5, 64, 5, CHEST]]))
+    const pending = client.scan({
+      filter: [{ block: 'diamond_ore', stateIds: [DIAMOND_ORE.stateId] }],
+      max: 64,
+      alreadyKnown: [],
+      blacklist: [],
+      dropped: [],
+      context: makeScanContextSnapshot()
+    })
+    // Yield once so the worker exists and replay is in flight; these updates must be queued in order.
+    await new Promise(resolve => setImmediate(resolve))
+    client.blockUpdate(5, 64, 5, DIAMOND_ORE.stateId)
+    client.chunkLoad(snapshotWith(20, 0, [[2, 64, 2, DIAMOND_ORE]]))
+    client.chunkUnload(1, 0)
+    const outcome = await pending
+    expect(outcome.locations).toEqual([
+      new BlockPos(5, 64, 5),
+      new BlockPos(20 * 16 + 2, 64, 2)
+    ])
+    expect(scanState.mirror.hasChunk(1, 0)).toBe(false)
+    expect(scanState.mirror.hasChunk(20, 0)).toBe(true)
+    await client.terminate()
+
+    // Eviction queued while replaying still removes the replayed cache chunk before the scan runs.
+    const replayScanState = makeWorkerState([])
+    const replayScan = makeFakePathWorker(replayScanState)
+    const evictClient = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => makeFakePathWorker(makeWorkerState([])).worker,
+      createScanWorker: () => replayScan.worker
+    })
+    for (let i = 0; i < 12; i++) {
+      evictClient.chunkLoad(snapshotWith(i, 0, []))
+    }
+    evictClient.cacheChunk(cacheMessageFor(0, 0, [[5, 64, 5, CHEST]]))
+    const evictPending = evictClient.scan({
+      filter: [{ block: 'chest', stateIds: [CHEST.stateId] }],
+      max: 64,
+      alreadyKnown: [],
+      blacklist: [],
+      dropped: [],
+      context: makeScanContextSnapshot()
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    evictClient.cacheChunkEvict(0, 0)
+    expect((await evictPending).locations).toEqual([])
+    expect(replayScanState.cachedWorld.chunkCount).toBe(0)
+    await evictClient.terminate()
+  })
+
+  it('returns immediately from scan() and defers scan-worker creation and replay off the caller stack', async () => {
+    const pathFake = makeFakePathWorker(makeWorkerState([]))
+    const scanState = makeWorkerState([])
+    const scanFake = makeFakePathWorker(scanState)
+    let created = 0
+    const client = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => pathFake.worker,
+      createScanWorker: () => {
+        created++
+        return scanFake.worker
+      }
+    })
+    for (let i = 0; i < 20; i++) client.chunkLoad(snapshotWith(i, 0, [[5, 64, 5, DIAMOND_ORE]]))
+    const pending = client.scan({
+      filter: [{ block: 'diamond_ore', stateIds: [DIAMOND_ORE.stateId] }],
+      max: 64,
+      alreadyKnown: [],
+      blacklist: [],
+      dropped: [],
+      context: makeScanContextSnapshot()
+    })
+    // Nothing was created or posted to the scan worker on the caller's stack.
+    expect(created).toBe(0)
+    expect(scanFake.posted).toHaveLength(0)
+    const outcome = await pending
+    expect(created).toBe(1)
+    expect(outcome.locations.length).toBeGreaterThan(0)
+    expect(scanFake.posted.some(m => m.type === 'scan')).toBe(true)
+    await client.terminate()
+  })
+
+  it('rejects scans after terminate without creating a new worker', async () => {
+    const scanState = makeWorkerState([])
+    const scanFake = makeFakePathWorker(scanState)
+    let created = 0
+    const client = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => makeFakePathWorker(makeWorkerState([])).worker,
+      createScanWorker: () => {
+        created++
+        return scanFake.worker
+      }
+    })
+    await client.terminate()
+    await expect(client.scan({
+      filter: [],
+      max: 1,
+      alreadyKnown: [],
+      blacklist: [],
+      dropped: [],
+      context: makeScanContextSnapshot()
+    })).rejects.toThrow('path worker client terminated')
+    expect(created).toBe(0)
   })
 })
 

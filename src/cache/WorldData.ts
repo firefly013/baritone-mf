@@ -28,7 +28,9 @@ export class WorldData implements IWorldData {
   }
 
   onClose (): void {
-    this.cache.save()
+    void this.cache.close().catch(error => {
+      console.error('WorldData: failed to close cached world: ' + String(error))
+    })
   }
 
   getCachedWorld (): ICachedWorld {

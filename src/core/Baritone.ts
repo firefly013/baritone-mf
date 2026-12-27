@@ -337,6 +337,7 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
     const oldWorld = this.cachedWorldListenerTarget
     if (oldWorld !== null) {
       oldWorld.cache.setChunkListener(null)
+      oldWorld.cache.setEvictionListener(null)
       this.cachedWorldListenerTarget = null
     }
     const oldPathWorker = this.pathWorker
@@ -357,6 +358,16 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
       currentWorld.cache.setChunkListener(chunk => {
         if (this.worldProvider.getCurrentWorld() === currentWorld) {
           this.pathWorker?.cacheChunk(chunkToCacheMessage(chunk))
+        }
+      })
+      currentWorld.cache.setEvictionListener(event => {
+        if (this.worldProvider.getCurrentWorld() !== currentWorld) {
+          return
+        }
+        if (event.type === 'chunk') {
+          this.pathWorker?.cacheChunkEvict(event.chunkX, event.chunkZ)
+        } else {
+          this.pathWorker?.cacheRegionEvict(event.regionX, event.regionZ)
         }
       })
       this.cachedWorldListenerTarget = currentWorld
@@ -448,6 +459,7 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
     this.packerClient = null
     if (this.cachedWorldListenerTarget !== null) {
       this.cachedWorldListenerTarget.cache.setChunkListener(null)
+      this.cachedWorldListenerTarget.cache.setEvictionListener(null)
       this.cachedWorldListenerTarget = null
     }
     const currentWorld = this.worldProvider.getCurrentWorld()

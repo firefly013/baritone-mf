@@ -201,12 +201,13 @@ export class CachedRegion implements ICachedRegion {
     }
   }
 
-  load (directory: string): void {
+  /** Loads the region, returning chunks that were dropped as expired during load. */
+  load (directory: string): CachedChunk[] {
     try {
       mkdirSync(directory, { recursive: true })
       const regionFile = CachedRegion.getRegionFile(directory, this.x, this.z)
       if (!existsSync(regionFile)) {
-        return
+        return []
       }
       const payload = gunzipSync(readFileSync(regionFile))
       const input = new ByteReader(payload)
@@ -314,29 +315,35 @@ export class CachedRegion implements ICachedRegion {
           }
         }
       }
-      this.removeExpired()
+      const removed = this.removeExpired()
       this.hasUnsavedChanges = false
+      return removed
     } catch (error) {
       // corrupted files can cause errors as well as IO exceptions; upstream catches and keeps going
       console.error(`Failed to load region ${this.x},${this.z}: ${String(error)}`)
+      return []
     }
   }
 
-  removeExpired (): void {
+  /** Removes chunks older than cachedChunksExpirySeconds and returns them in grid order. */
+  removeExpired (): CachedChunk[] {
     const expiry = this.settings.cachedChunksExpirySeconds.value
     if (expiry < 0) {
-      return
+      return []
     }
     const now = Date.now()
     const oldestAcceptableAge = now - expiry * 1000
+    const removed: CachedChunk[] = []
     for (let x = 0; x < 32; x++) {
       for (let z = 0; z < 32; z++) {
         const chunk = this.chunks[x]![z]
         if (chunk !== null && chunk !== undefined && chunk.cacheTimestamp < oldestAcceptableAge) {
           this.chunks[x]![z] = null
+          removed.push(chunk)
         }
       }
     }
+    return removed
   }
 
   mostRecentlyModified (): CachedChunk | null {

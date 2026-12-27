@@ -46,7 +46,7 @@ import { GoalRunAwayNoGoal } from '../api/pathing/goals/GoalRunAwayNoGoal'
 import type { Goal } from '../api/pathing/goals/Goal'
 import type { IWorldScanner } from '../api/cache/IWorldScanner'
 import type { WorldScanFilter } from '../cache/worldScannerHelpers'
-import { buildWorldScanRequest, preloadCachedWorldForScan, resolveScanWorker, type ScanWorkerLike } from '../worker/scanRequest'
+import { buildWorldScanRequest, resolveScanWorker, type ScanWorkerLike } from '../worker/scanRequest'
 import type { PathScanOutcome, PathScanRequest } from '../worker/pathWorkerClient'
 import type { BlockDef, BlockState } from '../utils/BlockState'
 
@@ -100,6 +100,7 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
   /** Cancels results from superseded mine()/cancel() calls. */
   private scanToken = 0
   private scanInFlight = false
+  private scanFailureLogged = false
   private pendingRescan: { token: number; already: BlockPos[]; context: CalculationContext } | null = null
 
   constructor (baritone: IBaritone) {
@@ -392,40 +393,58 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
       return
     }
     const dropped = this.droppedItemsScan()
-    let request: PathScanRequest
-    try {
-      preloadCachedWorldForScan(this.baritone, filter)
-      request = buildWorldScanRequest(this.baritone, pending.context, {
-        filter,
-        max: settings.mineMaxOreLocationsCount.value,
-        alreadyKnown: pending.already,
-        blacklist: [...this.blacklist],
-        dropped
-      })
-    } catch (error) {
-      console.error('MineProcess rescan failed: ' + String(error))
-      this.continuePendingScan()
-      return
-    }
+    const blacklistSnapshot = [...this.blacklist]
+    const max = settings.mineMaxOreLocationsCount.value
     this.scanInFlight = true
     let scanPromise: Promise<PathScanOutcome>
     try {
+      const request: PathScanRequest = buildWorldScanRequest(this.baritone, pending.context, {
+        filter,
+        max,
+        alreadyKnown: pending.already,
+        blacklist: blacklistSnapshot,
+        dropped
+      })
       scanPromise = worker.scan(request)
     } catch (error) {
-      console.error('MineProcess rescan failed: ' + String(error))
-      this.scanInFlight = false
-      this.continuePendingScan()
-      return
+      scanPromise = Promise.reject(error instanceof Error ? error : new Error(String(error)))
     }
     void scanPromise.then(outcome => {
       if (pending.token !== this.scanToken) {
         return
       }
+      this.scanFailureLogged = false
       const locs = [...outcome.locations]
       locs.push(...outcome.dropped)
       this.applyScanResult(locs)
-    }).catch(error => {
-      console.error('MineProcess rescan failed: ' + String(error))
+    }).catch(async error => {
+      if (pending.token !== this.scanToken) {
+        return
+      }
+      if (!this.scanFailureLogged) {
+        this.scanFailureLogged = true
+        this.logDebug('MineProcess worker scan failed, falling back to main-thread scan: ' + String(error))
+      }
+      // Fall back to the main-thread searchWorld implementation off the current call stack so a
+      // failed/terminated scan worker neither cancels mining nor drops the scan.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (pending.token !== this.scanToken) {
+        return
+      }
+      try {
+        const locs = MineProcess.searchWorld(
+          pending.context,
+          filter,
+          max,
+          pending.already,
+          blacklistSnapshot,
+          dropped
+        )
+        locs.push(...dropped)
+        this.applyScanResult(locs)
+      } catch (fallbackError) {
+        console.error('MineProcess main-thread scan fallback failed: ' + String(fallbackError))
+      }
     }).finally(() => {
       this.scanInFlight = false
       this.continuePendingScan()
@@ -442,7 +461,11 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
 
   private applyScanResult (locs: BlockPos[]): void {
     const settings = this.baritone.settings()
-    if (locs.length === 0 && !settings.exploreForBlocks.value) {
+    const currentBlacklist = this.blacklist
+    const filtered = currentBlacklist.length === 0
+      ? locs
+      : locs.filter(pos => !currentBlacklist.some(b => samePosition(b, pos)))
+    if (filtered.length === 0 && !settings.exploreForBlocks.value) {
       const filter = this.filterFilter() ?? this.filter
       const message = 'No locations for ' + String(filter) + ' known, cancelling'
       this.logDirect(message)
@@ -452,7 +475,7 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
       this.cancel()
       return
     }
-    this.knownOreLocations = locs
+    this.knownOreLocations = filtered
   }
 
   private internalMiningGoal (pos: BlockPos, context: CalculationContext, locs: readonly BlockPos[]): boolean {

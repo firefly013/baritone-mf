@@ -17,7 +17,7 @@ import type { ChunkSnapshot } from '../utils/WorldView'
 import type { WorldScanFilter } from './worldScannerHelpers'
 import {
   captureLoadedChunk,
-  isChunkSectionSnapshotEmpty,
+  isAirStateId,
   isChunkSnapshotEmpty,
   repackLoadedChunks
 } from './worldScannerHelpers'
@@ -179,30 +179,41 @@ function scanChunkInto (
   for (const y0 of coordinateIterationOrder) {
     const yReal = y0 << 4
     const sectionBase = y0 * 4096
-    if (sectionBase >= states.length || isChunkSectionSnapshotEmpty(snapshot, y0)) {
+    const sectionEnd = Math.min(sectionBase + 4096, states.length)
+    if (sectionBase >= sectionEnd) {
       continue
     }
-    for (let yy = 0; yy < 16; yy++) {
-      const rowBase = sectionBase + yy * 256
-      for (let z = 0; z < 16; z++) {
-        const base = rowBase + z * 16
-        for (let x = 0; x < 16; x++) {
-          const stateId = states[base + x]
-          if (stateId !== undefined && filter.hasStateId(stateId)) {
-            const y = yReal | yy
-            if (result.length >= max) {
-              if (Math.abs(y - playerY) < yLevelThreshold) {
-                foundWithinY = true
-              } else if (foundWithinY) {
-                // have found within Y in this chunk, so don't need to consider outside Y
-                // TODO continue iteration to one more sorted Y coordinate block
-                return true
-              }
-            }
-            result.push(new BlockPos(chunkX + x, y + minY, chunkZ + z))
-          }
+    // Fuse LevelChunkSection#hasOnlyAir with the section scan: iterate the section once in
+    // storage (y,z,x) order and remember matching indices, then discard the whole section if it
+    // is all air so filtering for air still skips all-air sections.
+    let allAir = true
+    const hits: number[] = []
+    for (let local = 0; local < sectionEnd - sectionBase; local++) {
+      const stateId = states[sectionBase + local]!
+      if (!isAirStateId(stateId)) {
+        allAir = false
+      }
+      if (filter.hasStateId(stateId)) {
+        hits.push(local)
+      }
+    }
+    if (allAir) {
+      continue
+    }
+    for (const local of hits) {
+      const y = yReal | (local >> 8)
+      if (result.length >= max) {
+        if (Math.abs(y - playerY) < yLevelThreshold) {
+          foundWithinY = true
+        } else if (foundWithinY) {
+          // have found within Y in this chunk, so don't need to consider outside Y
+          // TODO continue iteration to one more sorted Y coordinate block
+          return true
         }
       }
+      const x = local & 15
+      const z = (local >> 4) & 15
+      result.push(new BlockPos(chunkX + x, y + minY, chunkZ + z))
     }
   }
   return foundWithinY

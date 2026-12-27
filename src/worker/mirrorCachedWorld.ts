@@ -22,6 +22,7 @@ export class MirrorCachedRegion implements ICachedRegion {
   private readonly x: number
   private readonly z: number
   private readonly dimension: DimensionInfo
+  private count = 0
 
   constructor (x: number, z: number, dimension: DimensionInfo) {
     this.x = x
@@ -29,8 +30,32 @@ export class MirrorCachedRegion implements ICachedRegion {
     this.dimension = dimension
   }
 
+  get chunkCount (): number {
+    return this.count
+  }
+
   putChunk (message: CacheChunkMessage): void {
-    this.chunks[message.x & 31]![message.z & 31] = cacheMessageToChunk(message)
+    this.putCachedChunk(cacheMessageToChunk(message))
+  }
+
+  putCachedChunk (chunk: CachedChunk): void {
+    const keyX = chunk.x & 31
+    const keyZ = chunk.z & 31
+    if (this.chunks[keyX]![keyZ] === null) {
+      this.count++
+    }
+    this.chunks[keyX]![keyZ] = chunk
+  }
+
+  removeChunk (chunkX: number, chunkZ: number): boolean {
+    const keyX = chunkX & 31
+    const keyZ = chunkZ & 31
+    if (this.chunks[keyX]![keyZ] === null) {
+      return false
+    }
+    this.chunks[keyX]![keyZ] = null
+    this.count--
+    return true
   }
 
   /** x and z are region-local (0..511); y is a world y coordinate (as ICachedRegion consumers pass). */
@@ -85,16 +110,56 @@ export class MirrorCachedWorld implements ICachedWorld {
     this.dimension = dimension
   }
 
-  putChunk (message: CacheChunkMessage): void {
-    const regionX = message.x >> 5
-    const regionZ = message.z >> 5
+  get chunkCount (): number {
+    let count = 0
+    for (const region of this.regions.values()) {
+      count += region.chunkCount
+    }
+    return count
+  }
+
+  get regionCount (): number {
+    return this.regions.size
+  }
+
+  private regionFor (chunkX: number, chunkZ: number): MirrorCachedRegion {
+    const regionX = chunkX >> 5
+    const regionZ = chunkZ >> 5
     const key = `${regionX},${regionZ}`
     let region = this.regions.get(key)
     if (region === undefined) {
       region = new MirrorCachedRegion(regionX, regionZ, this.dimension)
       this.regions.set(key, region)
     }
-    region.putChunk(message)
+    return region
+  }
+
+  putChunk (message: CacheChunkMessage): void {
+    this.regionFor(message.x, message.z).putChunk(message)
+  }
+
+  /** Used by the scan worker when loading an uncached region from disk off the main thread. */
+  putCachedChunk (chunk: CachedChunk): void {
+    this.regionFor(chunk.x, chunk.z).putCachedChunk(chunk)
+  }
+
+  evictChunk (chunkX: number, chunkZ: number): void {
+    const regionX = chunkX >> 5
+    const regionZ = chunkZ >> 5
+    const key = `${regionX},${regionZ}`
+    const region = this.regions.get(key)
+    if (region === undefined) {
+      return
+    }
+    region.removeChunk(chunkX, chunkZ)
+    if (region.chunkCount === 0) {
+      this.regions.delete(key)
+    }
+  }
+
+  evictRegion (regionX: number, regionZ: number): void {
+    const key = `${regionX},${regionZ}`
+    this.regions.delete(key)
   }
 
   getRegion (regionX: number, regionZ: number): ICachedRegion | null {

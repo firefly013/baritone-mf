@@ -80,6 +80,8 @@ class LoadedWorld extends TestWorld {
 }
 
 class FakeCachedWorld implements ICachedWorld {
+  readonly directory = '/fake/cache'
+  getDirectory (): string { return this.directory }
   readonly locations = new Map<string, BlockPos[]>()
   readonly calls: Array<{
     block: string
@@ -841,6 +843,38 @@ describe('MineProcess', () => {
     expectInGoal(cmd.goal, 4, 64, 4)
   })
 
+  it('re-filters in-flight worker scan results against the current blacklist', async () => {
+    const world = new LoadedWorld()
+      .setLoaded(2, 64, 2, 'diamond_ore')
+      .setLoaded(10, 64, 10, 'diamond_ore')
+    const worker = new FakeAsyncScanWorker()
+    const h = makeHarness({ world, scanWorker: worker })
+    h.settings.mineGoalUpdateInterval.value = 1
+    h.process.mineByName('diamond_ore')
+    worker.resolve(0, { locations: [posOf(2, 64, 2), posOf(10, 64, 10)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    h.process.onTick(false, true)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(worker.requests).toHaveLength(2)
+
+    // calcFailed blacklists the closest ore while the periodic scan is still in flight.
+    const failed = h.process.onTick(true, true)!
+    expectInGoal(failed.goal, 10, 64, 10)
+    expect(failed.goal!.isInGoal(2, 64, 2)).toBe(false)
+
+    // The stale worker result still contains the now-blacklisted ore; apply filters it out.
+    worker.resolve(1, { locations: [posOf(2, 64, 2), posOf(10, 64, 10)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    const cmd = h.process.onTick(false, true)!
+    expectInGoal(cmd.goal, 10, 64, 10)
+    expect(cmd.goal!.isInGoal(2, 64, 2)).toBe(false)
+    if (worker.requests.length > 2) {
+      worker.resolve(2, { locations: [posOf(10, 64, 10)], dropped: [] })
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  })
+
   it('ignores stale scan results after cancel and new mine requests, and appends remaining dropped items', async () => {
     const world = new LoadedWorld().setLoaded(3, 64, 3, 'air')
     const worker = new FakeAsyncScanWorker()
@@ -872,43 +906,65 @@ describe('MineProcess', () => {
     expect(cmd.goal!.isInGoal(5, 64, 5)).toBe(false)
   })
 
-  it('preloads tracked cached-world regions before dispatching the worker scan', async () => {
+  it('passes the cache directory to the scan worker without doing a synchronous main-thread preload', async () => {
     const worker = new FakeAsyncScanWorker()
     const h = makeHarness({ scanWorker: worker })
     h.cached.locations.set('chest', [posOf(25, 64, 25)])
     h.process.mineByName('chest')
-    expect(h.cached.calls).toEqual([{
-      block: 'chest',
-      maximum: h.settings.maxCachedWorldScanCount.value,
-      centerX: 0,
-      centerZ: 0,
-      maxRegionDistanceSq: 2
-    }])
+    expect(h.cached.calls).toEqual([])
     expect(worker.requests).toHaveLength(1)
+    expect(worker.requests[0]!.cacheDirectory).toBe('/fake/cache')
     expect((worker.requests[0]!.filter as ScanFilterEntry[]).map(e => e.block)).toEqual(['chest'])
     worker.resolve(0, { locations: [posOf(25, 64, 25)], dropped: [] })
     await new Promise(resolve => setImmediate(resolve))
     expect(h.process.onTick(false, true)!.goal!.isInGoal(25, 64, 25)).toBe(true)
   })
 
-  it('logs worker scan errors and recovers so later rescans still run', async () => {
+  it('falls back to a main-thread scan on worker failure without cancelling, logs once, and recovers when the worker returns', async () => {
+    const world = new LoadedWorld().setLoaded(5, 64, 5, 'diamond_ore')
+    const worker = new FakeAsyncScanWorker()
+    const h = makeHarness({ world, scanWorker: worker })
+    h.settings.exploreForBlocks.value = false
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      const worker = new FakeAsyncScanWorker()
-      const h = makeHarness({ scanWorker: worker })
       h.process.mineByName('diamond_ore')
       worker.reject(0, new Error('scan boom'))
       await new Promise(resolve => setImmediate(resolve))
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('MineProcess rescan failed: Error: scan boom'))
-      // Next mine request starts a fresh scan after the failed one settled.
-      h.process.mineByName('stone')
+      await new Promise(resolve => setImmediate(resolve))
+      expect(errorSpy).not.toHaveBeenCalled()
+      expect(h.logs.debug.filter(m => m.includes('worker scan failed'))).toHaveLength(1)
+      expect(h.process.isActive()).toBe(true)
+      const cmd = h.process.onTick(false, true)!
+      expect(cmd.commandType).toBe(PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+      expectInGoal(cmd.goal, 5, 64, 5)
+
+      // A second failure while the worker is still down falls back again but does not spam logs.
+      h.process.mineByName('diamond_ore')
       expect(worker.requests).toHaveLength(2)
+      worker.reject(1, new Error('still down'))
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setImmediate(resolve))
+      expect(h.process.isActive()).toBe(true)
+      expect(h.logs.debug.filter(m => m.includes('worker scan failed'))).toHaveLength(1)
+      expect(errorSpy).not.toHaveBeenCalled()
+
+      // When the worker returns, its result is used and a future failure logs anew.
+      h.process.mineByName('diamond_ore')
+      expect(worker.requests).toHaveLength(3)
+      worker.resolve(2, { locations: [posOf(5, 64, 5)], dropped: [] })
+      await new Promise(resolve => setImmediate(resolve))
+      expectInGoal(h.process.onTick(false, true)!.goal, 5, 64, 5)
+      h.process.mineByName('diamond_ore')
+      worker.reject(3, new Error('third failure'))
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setImmediate(resolve))
+      expect(h.logs.debug.filter(m => m.includes('worker scan failed'))).toHaveLength(2)
     } finally {
       errorSpy.mockRestore()
     }
   })
-})
 
+})
 
 class FakeAsyncScanWorker {
   readonly requests: PathScanRequest[] = []

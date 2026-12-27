@@ -164,6 +164,8 @@ export interface ScanRequestMessage {
   dropped: BlockCoord[]
   context: CalculationContextSnapshot
   dimension: DimensionInfo
+  /** Cache directory used by the scan worker to load uncached regions off the main thread. */
+  cacheDirectory?: string
   /** Constant breakCostMultiplierAt override (GetToBlockCalculationContext = 1). */
   breakCostMultiplier?: number
 }
@@ -209,6 +211,20 @@ export interface BlockUpdateMessage {
   y: number
   z: number
   stateId: number
+}
+
+/** Evicts one cached chunk from the worker's MirrorCachedWorld and main replay map. */
+export interface CacheChunkEvictMessage {
+  type: 'cacheChunkEvict'
+  chunkX: number
+  chunkZ: number
+}
+
+/** Evicts a whole cached region (upstream CachedWorld RAM prune) from worker mirrors/replay. */
+export interface CacheRegionEvictMessage {
+  type: 'cacheRegionEvict'
+  regionX: number
+  regionZ: number
 }
 
 /**
@@ -282,6 +298,8 @@ export type MainToWorkerMessage =
   | ChunkUnloadMessage
   | BlockUpdateMessage
   | CacheChunkMessage
+  | CacheChunkEvictMessage
+  | CacheRegionEvictMessage
   | ScanRequestMessage
 
 export type WorkerToMainMessage =

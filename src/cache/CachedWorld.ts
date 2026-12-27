@@ -7,7 +7,7 @@
 // while queued, queue overflow drops the oldest entries, and getCachedChunk() returns null until
 // the pack completes. whenIdle() / flush() await pending packs; save() saves completed chunks
 // and schedules another save once pending packs finish so shutdown/world-change cannot drop
-// queued chunks.
+// queued chunks. Call close() to drain, save and terminate the packer owned by this world.
 
 import { mkdirSync } from 'node:fs'
 import { BlockPos } from '../api/utils/BlockPos'
@@ -28,6 +28,11 @@ function chunkKey (chunkX: number, chunkZ: number): bigint {
 function isPromiseLike<T> (value: T | Promise<T>): value is Promise<T> {
   return typeof (value as { then?: unknown }).then === 'function'
 }
+
+/** Eviction events emitted when CachedWorld drops chunks or whole regions from memory. */
+export type CachedWorldEviction =
+  | { type: 'chunk'; chunkX: number; chunkZ: number }
+  | { type: 'region'; regionX: number; regionZ: number }
 
 /** Packer contract used by CachedWorld. Inline implementations may return synchronously. */
 export interface CachedWorldPacker {
@@ -81,7 +86,16 @@ export class CachedWorld implements ICachedWorld {
    */
   private chunkListener: ((chunk: CachedChunk) => void) | null = null
 
+  /** Called when prune/expiry drops chunks or regions from memory (Baritone mirrors evictions). */
+  private evictionListener: ((event: CachedWorldEviction) => void) | null = null
+
   private packer: CachedWorldPacker | null
+
+  /** True when the current packer was created/owned by this CachedWorld and must be terminated by close(). */
+  private ownsPacker: boolean
+
+  /** Owned packers retired by setPacker() while pending work was still draining. */
+  private readonly retiredOwnedPackers: CachedWorldPacker[] = []
 
   /** True while the drain loop is running (including while awaiting an async pack). */
   private draining = false
@@ -108,6 +122,9 @@ export class CachedWorld implements ICachedWorld {
     this.packer = options.packer !== undefined
       ? options.packer
       : new PackerClient(dimension, undefined, this.settings)
+    // Constructor-provided default/explicit packers belong to this CachedWorld; packers attached
+    // later via setPacker() (Baritone's per-world client) are owned and terminated by their caller.
+    this.ownsPacker = this.packer !== null
   }
 
   /**
@@ -123,13 +140,78 @@ export class CachedWorld implements ICachedWorld {
     this.chunkListener = listener
   }
 
-  /** Replace the packer used for pending/future packs (Baritone attaches its per-world PackerClient). */
+  /** Register a listener for prune/expiry evictions (null to clear). */
+  setEvictionListener (listener: ((event: CachedWorldEviction) => void) | null): void {
+    this.evictionListener = listener
+  }
+
+  private notifyEviction (event: CachedWorldEviction): void {
+    this.evictionListener?.(event)
+  }
+
+  /**
+   * Replace the packer used for pending/future packs (Baritone attaches its per-world
+   * PackerClient). The new packer is owned by the caller; an owned previous packer is terminated
+   * after any in-flight/queued packs finish so nothing leaks.
+   */
   setPacker (packer: CachedWorldPacker | null): void {
     if (this.packer === packer) {
       return
     }
+    const previous = this.packer
+    const previousOwned = this.ownsPacker
     this.packer = packer
+    this.ownsPacker = false
+    if (previousOwned && previous !== null) {
+      if (this.hasPendingWork()) {
+        this.retiredOwnedPackers.push(previous)
+      } else {
+        this.terminatePacker(previous)
+      }
+    }
     this.pump()
+  }
+
+  private terminatePacker (packer: CachedWorldPacker): void {
+    if (packer.terminate === undefined) {
+      return
+    }
+    void Promise.resolve(packer.terminate()).catch(error => {
+      console.error('CachedWorld: failed to terminate packer: ' + String(error))
+    })
+  }
+
+  /**
+   * Drains pending packs, saves completed chunks, and terminates the packer owned by this
+   * CachedWorld (the default worker client or a constructor-injected packer). External packers
+   * attached through setPacker() are not terminated here. The synchronous fast path saves before
+   * returning so WorldData.onClose keeps its synchronous save behavior when idle.
+   */
+  close (): Promise<void> {
+    const finish = async (): Promise<void> => {
+      if (this.ownsPacker && this.packer !== null) {
+        const owned = this.packer
+        this.packer = null
+        this.ownsPacker = false
+        if (owned.terminate !== undefined) {
+          await owned.terminate()
+        }
+      }
+      for (const retired of this.retiredOwnedPackers.splice(0)) {
+        if (retired.terminate !== undefined) {
+          await retired.terminate()
+        }
+      }
+    }
+    if (!this.hasPendingWork()) {
+      this.save()
+      return finish()
+    }
+    return (async () => {
+      await this.whenIdle()
+      this.save()
+      await finish()
+    })()
   }
 
   queueForPacking (chunk: ChunkSnapshot): void {
@@ -218,6 +300,9 @@ export class CachedWorld implements ICachedWorld {
       this.pendingSave = false
       this.saveRegions()
     }
+    for (const retired of this.retiredOwnedPackers.splice(0)) {
+      this.terminatePacker(retired)
+    }
     for (const resolve of this.idleResolvers.splice(0)) {
       resolve()
     }
@@ -275,6 +360,11 @@ export class CachedWorld implements ICachedWorld {
     this.chunkListener?.(chunk)
   }
 
+  /** Directory of the region files (used by the scan worker to load cached regions off-thread). */
+  getDirectory (): string {
+    return this.directory
+  }
+
   /** All cached chunks currently in memory (used to seed a freshly created worker mirror). */
   getAllCachedChunks (): CachedChunk[] {
     const res: CachedChunk[] = []
@@ -304,12 +394,17 @@ export class CachedWorld implements ICachedWorld {
     if (!this.settings.chunkCaching.value) {
       // even if we aren't saving to disk, still delete expired old chunks from RAM
       for (const region of this.allRegions()) {
-        region.removeExpired()
+        for (const chunk of region.removeExpired()) {
+          this.notifyEviction({ type: 'chunk', chunkX: chunk.x, chunkZ: chunk.z })
+        }
       }
       this.prune()
       return
     }
     for (const region of this.allRegions()) {
+      for (const chunk of region.removeExpired()) {
+        this.notifyEviction({ type: 'chunk', chunkX: chunk.x, chunkZ: chunk.z })
+      }
       region.save(this.directory)
     }
     this.prune()
@@ -330,6 +425,7 @@ export class CachedWorld implements ICachedWorld {
       const dist = Math.sqrt(distX * distX + distZ * distZ)
       if (dist > 1024) {
         this.cachedRegions.delete(this.getRegionID(region.getX(), region.getZ()))
+        this.notifyEviction({ type: 'region', regionX: region.getX(), regionZ: region.getZ() })
       }
     }
   }
@@ -366,7 +462,9 @@ export class CachedWorld implements ICachedWorld {
 
   reloadAllFromDisk (): void {
     for (const region of this.allRegions()) {
-      region.load(this.directory)
+      for (const chunk of region.load(this.directory)) {
+        this.notifyEviction({ type: 'chunk', chunkX: chunk.x, chunkZ: chunk.z })
+      }
       if (this.chunkListener !== null) {
         for (const chunk of region.allChunks()) {
           this.chunkListener(chunk)
