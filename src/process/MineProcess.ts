@@ -653,9 +653,12 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
 
   mineByName (quantity: number, ...blocks: string[]): void
   mineByName (...blocks: string[]): void
-  mineByName (quantityOrBlock: number | string, ...blocks: string[]): void {
+  mineByName (quantityOrBlock?: number | string, ...blocks: string[]): void {
     if (typeof quantityOrBlock === 'number') {
       this.mine(quantityOrBlock, new BlockOptionalMetaLookup(blocks))
+    } else if (quantityOrBlock === undefined) {
+      // Java varargs mineByName() with zero blocks constructs an empty lookup.
+      this.mine(0, new BlockOptionalMetaLookup([]))
     } else {
       this.mine(0, new BlockOptionalMetaLookup([quantityOrBlock, ...blocks]))
     }
@@ -666,12 +669,17 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
   mine (quantity: number, ...boms: Array<BlockOptionalMeta | BlockDef>): void
   mine (...boms: Array<BlockOptionalMeta | BlockDef>): void
   mine (
-    quantityOrFilterOrBom: number | BlockOptionalMetaLookup | BlockOptionalMeta | BlockDef | null,
+    quantityOrFilterOrBom?: number | BlockOptionalMetaLookup | BlockOptionalMeta | BlockDef | null,
     ...rest: Array<BlockOptionalMetaLookup | null | BlockOptionalMeta | BlockDef>
   ): void {
     let quantity = 0
     let filter: BlockOptionalMetaLookup | null
-    if (typeof quantityOrFilterOrBom === 'number') {
+    if (quantityOrFilterOrBom === undefined) {
+      if (rest.length > 0) {
+        throw new TypeError('undefined cannot be combined with other mine arguments')
+      }
+      filter = new BlockOptionalMetaLookup([])
+    } else if (typeof quantityOrFilterOrBom === 'number') {
       quantity = quantityOrFilterOrBom
       const first = rest[0]
       if (rest.length === 1 && (first instanceof BlockOptionalMetaLookup || first === null)) {

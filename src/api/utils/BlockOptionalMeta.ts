@@ -1,31 +1,21 @@
 // Ported from Baritone (LGPL-3.0): src/api/java/baritone/api/utils/BlockOptionalMeta.java
 //
-// Item-stack matching uses the 1.21.4 block loot data shipped in minecraft-data
-// (prismarine-registry's blockLoot) with the same normal / silk-touch selection the upstream
-// netherite-pickaxe loot-table lookup performs. Upstream hashes an ItemStack by item identity
-// plus damage and then subtracts the damage; in this port an item's registry id is that
-// identity (unknown items fall back to a deterministic negative hash of their name).
+// Item-stack matching uses generated vanilla 1.21.4 block loot-table results
+// (blockDrops.generated.ts, regenerated from the Mojang server jar by
+// scripts/generateBlockDrops.mjs) evaluated exactly like upstream's synthetic loot context:
+// netherite pickaxe (or silk_touch level 1 netherite pickaxe for considerSilkTouch), default
+// block state, origin (0,0,0), LegacyRandomSource seed 1. Upstream hashes an ItemStack by item
+// identity plus damage and then subtracts the damage; in this port an item's registry id is
+// that identity (unknown items fall back to a deterministic negative hash of their name).
 
 import { BlockState, type BlockDef } from '../../utils/BlockState'
 import { getBlockDefForName, getRegistryBlock, normalizeBlockName, registry } from '../../utils/BlockRegistry'
 import { ResourceLocation } from '../../utils/ResourceLocation'
+import { BLOCK_DROPS } from './blockDrops.generated'
 import type { ItemLike } from './PlayerLike'
 
 // id or id[] or id[properties] where id and properties are any text with at least one character
 const PATTERN = /^(?<id>.+?)(?:\[(?<properties>.+?)?\])?$/
-
-interface RegistryLootDrop {
-  item: string
-  dropChance?: number
-  stackSizeRange?: number[]
-  silkTouch?: boolean
-  noSilkTouch?: boolean
-}
-
-interface RegistryLootEntry {
-  block?: string
-  drops?: RegistryLootDrop[]
-}
 
 interface RegistryItemInfo {
   id: number
@@ -34,7 +24,6 @@ interface RegistryItemInfo {
 
 interface RegistryExtras {
   itemsByName: Record<string, RegistryItemInfo | undefined>
-  blockLoot: Record<string, RegistryLootEntry | undefined>
 }
 
 function registryExtras (): RegistryExtras {
@@ -66,53 +55,13 @@ export function itemStackHash (stack: ItemLike): number {
   return stack.type
 }
 
-function itemHashByName (name: string): number {
-  const normalized = normalizeBlockName(name)
-  const item = registryExtras().itemsByName[normalized]
-  if (item !== undefined) {
-    return item.id
+function stackHashesForBlock (block: BlockDef, considerSilkTouch: boolean): Set<number> {
+  const blockName = normalizeBlockName(block.name)
+  const entry = BLOCK_DROPS[blockName]
+  if (entry === undefined) {
+    throw new Error(`No generated block drops for ${blockName}`)
   }
-  // minecraft-data's 1.21.4 blockLoot still uses the pre-1.20.3 name "grass" for short_grass.
-  if (normalized === 'grass') {
-    const shortGrass = registryExtras().itemsByName.short_grass
-    if (shortGrass !== undefined) {
-      return shortGrass.id
-    }
-  }
-  return fallbackItemHash(normalized)
-}
-
-const dropCache = new Map<string, readonly number[]>()
-
-function dropStackHashes (block: BlockDef, considerSilkTouch: boolean): number[] {
-  const loot = registryExtras().blockLoot[normalizeBlockName(block.name)]
-  if (loot === undefined || loot.drops === undefined) {
-    return []
-  }
-  const ids: number[] = []
-  for (const drop of loot.drops) {
-    // A normal (non-silk) loot roll yields entries that do not require silk touch; a roll with
-    // a silk-touch tool yields entries that do not require the absence of silk touch. Upstream
-    // unions the two rolls when considerSilkTouch is true.
-    const normal = drop.silkTouch !== true
-    const silk = drop.noSilkTouch !== true
-    const included = considerSilkTouch ? (normal || silk) : normal
-    if (!included) {
-      continue
-    }
-    ids.push(itemHashByName(drop.item))
-  }
-  return ids
-}
-
-function stackHashesForBlockStates (block: BlockDef, considerSilkTouch: boolean): Set<number> {
-  const cacheKey = `${block.name}|${considerSilkTouch ? 1 : 0}`
-  let hashes = dropCache.get(cacheKey)
-  if (hashes === undefined) {
-    hashes = dropStackHashes(block, considerSilkTouch)
-    dropCache.set(cacheKey, hashes)
-  }
-  return new Set(hashes)
+  return new Set(considerSilkTouch ? entry.silk : entry.normal)
 }
 
 function javaSplit (raw: string, separator: string): string[] {
@@ -209,6 +158,7 @@ export class BlockOptionalMeta {
   private readonly stackHashSet: Set<number>
 
   constructor (block: BlockDef)
+  constructor (block: BlockDef, considerSilkTouch: boolean)
   constructor (selector: string)
   constructor (selector: BlockOptionalMeta, considerSilkTouch: boolean)
   constructor (blockOrSelector: BlockDef | string | BlockOptionalMeta, considerSilkTouch = false) {
@@ -217,7 +167,7 @@ export class BlockOptionalMeta {
       this.propertiesDescription = blockOrSelector.propertiesDescription
       this.blockstates = blockOrSelector.blockstates
       this.stateIds = blockOrSelector.stateIds
-      this.stackHashSet = stackHashesForBlockStates(this.block, considerSilkTouch)
+      this.stackHashSet = stackHashesForBlock(this.block, considerSilkTouch)
       return
     }
     if (typeof blockOrSelector === 'string') {
@@ -235,13 +185,15 @@ export class BlockOptionalMeta {
         ? '{}'
         : `{${rawProperties.replaceAll('=', ':')}}`
       this.blockstates = statesForProperties(this.block, properties)
+      this.stateIds = new Set([...this.blockstates].map(state => state.stateId))
+      this.stackHashSet = stackHashesForBlock(this.block, false)
     } else {
       this.block = blockOrSelector
       this.propertiesDescription = '{}'
       this.blockstates = statesForProperties(this.block, new Map())
+      this.stateIds = new Set([...this.blockstates].map(state => state.stateId))
+      this.stackHashSet = stackHashesForBlock(this.block, considerSilkTouch)
     }
-    this.stateIds = new Set([...this.blockstates].map(state => state.stateId))
-    this.stackHashSet = stackHashesForBlockStates(this.block, false)
   }
 
   getBlock (): BlockDef {

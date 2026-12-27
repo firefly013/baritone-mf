@@ -1,10 +1,11 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/cache/WorldScanner.java
 //
 // TS / world-view adaptations:
-// - Upstream reads client LevelChunkSection paletted containers; this port's loaded world exposes
-//   hasChunk/getState over the world's vertical range, so sections are visited in upstream order
-//   (sections sorted by distance from the player's section) and blocks in y/z/x loop order.
-//   There is no palette lookup or all-air section shortcut (sections are checked block by block).
+// - Upstream reads client LevelChunkSection paletted containers; this port scans a
+//   ChunkSnapshot (Uint16Array state ids, layout ((y-minY)*256)+(z*16)+x) captured through
+//   the shared captureLoadedChunk helper: sections are visited in upstream order (sorted by
+//   distance from the player's section) and blocks in y/z/x loop order. Loaded all-air
+//   chunks are skipped like LevelChunk#isEmpty().
 // - repack takes snapshots via the shared helper because ICachedWorld#queueForPacking accepts
 //   ChunkSnapshot rather than the Minecraft LevelChunk.
 
@@ -13,7 +14,12 @@ import type { IWorldScanner, ChunkPos } from '../api/cache/IWorldScanner'
 import type { IPlayerContext } from '../api/utils/IPlayerContext'
 import type { BlockOptionalMetaLookup } from '../api/utils/BlockOptionalMetaLookup'
 import type { WorldLike } from '../api/utils/WorldLike'
-import { isLoadedChunkEmpty, repackLoadedChunks } from './worldScannerHelpers'
+import type { ChunkSnapshot } from '../utils/WorldView'
+import {
+  captureLoadedChunk,
+  isChunkSnapshotEmpty,
+  repackLoadedChunks
+} from './worldScannerHelpers'
 
 const DEFAULT_REPACK_RANGE = 40
 
@@ -77,11 +83,12 @@ export class WorldScanner implements IWorldScanner {
             continue
           }
           allUnloaded = false
-          if (isLoadedChunkEmpty(world, chunkX, chunkZ)) {
+          const snapshot = captureLoadedChunk(world, chunkX, chunkZ)
+          if (snapshot === null || isChunkSnapshotEmpty(snapshot)) {
             continue
           }
           if (scanChunkInto(
-            world,
+            snapshot,
             chunkX << 4,
             chunkZ << 4,
             minY,
@@ -121,7 +128,8 @@ export class WorldScanner implements IWorldScanner {
     const feet = ctx.playerFeet()
     const playerY = feet.y - minY
 
-    if (!world.hasChunk(pos.x, pos.z) || isLoadedChunkEmpty(world, pos.x, pos.z)) {
+    const snapshot = captureLoadedChunk(world, pos.x, pos.z)
+    if (snapshot === null || isChunkSnapshotEmpty(snapshot)) {
       return []
     }
 
@@ -132,7 +140,7 @@ export class WorldScanner implements IWorldScanner {
       order.push(i)
     }
     scanChunkInto(
-      world,
+      snapshot,
       pos.x << 4,
       pos.z << 4,
       minY,
@@ -154,7 +162,7 @@ export class WorldScanner implements IWorldScanner {
 }
 
 function scanChunkInto (
-  world: WorldLike,
+  snapshot: ChunkSnapshot,
   chunkX: number,
   chunkZ: number,
   minY: number,
@@ -165,21 +173,28 @@ function scanChunkInto (
   playerY: number,
   coordinateIterationOrder: readonly number[]
 ): boolean {
+  const states = snapshot.states
   let foundWithinY = false
   for (const y0 of coordinateIterationOrder) {
     const yReal = y0 << 4
-    const worldSectionY = minY + yReal
+    const sectionBase = y0 * 4096
+    if (sectionBase >= states.length) {
+      continue
+    }
     for (let yy = 0; yy < 16; yy++) {
+      const rowBase = sectionBase + yy * 256
       for (let z = 0; z < 16; z++) {
+        const base = rowBase + z * 16
         for (let x = 0; x < 16; x++) {
-          const state = world.getState(chunkX + x, worldSectionY + yy, chunkZ + z)
-          if (state !== null && filter.has(state)) {
+          const stateId = states[base + x]
+          if (stateId !== undefined && filter.hasStateId(stateId)) {
             const y = yReal | yy
             if (result.length >= max) {
               if (Math.abs(y - playerY) < yLevelThreshold) {
                 foundWithinY = true
               } else if (foundWithinY) {
                 // have found within Y in this chunk, so don't need to consider outside Y
+                // TODO continue iteration to one more sorted Y coordinate block
                 return true
               }
             }

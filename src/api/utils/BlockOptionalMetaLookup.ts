@@ -86,6 +86,11 @@ export class BlockOptionalMetaLookup {
     return this.blockSet.has(value.id)
   }
 
+  /** Fast state-id membership used by the world scanners (same set as has(BlockState)). */
+  hasStateId (stateId: number): boolean {
+    return this.blockStateSet.has(stateId)
+  }
+
   blocks (): BlockOptionalMeta[] {
     return [...this.boms]
   }
