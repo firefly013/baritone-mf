@@ -298,8 +298,12 @@ describe('LookBehavior rotation output', () => {
     // Other packets are ignored even if they happen to carry yaw/pitch fields.
     look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'use_item_on', yaw: 99, pitch: 99 }))
     expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
-    // Malformed rotation packets are ignored rather than producing NaN rotations.
+    // Malformed rotation packets (missing or non-finite fields) are ignored rather than
+    // producing NaN/Infinity rotations or throwing during the write dispatch.
     look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'look' }))
+    expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'look', yaw: Number.NaN, pitch: 0 }))
+    look.onSendPacket(new PacketEvent({}, EventState.PRE, { name: 'position_look', yaw: 0, pitch: Number.POSITIVE_INFINITY }))
     expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)
     look.onSendPacket(new PacketEvent({}, EventState.PRE, null))
     expect(look.getEffectiveRotation()!.getYaw()).toBe(-170.125)

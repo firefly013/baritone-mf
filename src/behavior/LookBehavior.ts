@@ -473,7 +473,8 @@ export class LookBehavior extends AbstractGameEventListener implements ILookBeha
     if (packet.name !== 'look' && packet.name !== 'position_look') {
       return
     }
-    if (typeof packet.yaw !== 'number' || typeof packet.pitch !== 'number') {
+    if (typeof packet.yaw !== 'number' || typeof packet.pitch !== 'number' ||
+      !Number.isFinite(packet.yaw) || !Number.isFinite(packet.pitch)) {
       return
     }
     this.serverRotation = new Rotation(packet.yaw, packet.pitch)
