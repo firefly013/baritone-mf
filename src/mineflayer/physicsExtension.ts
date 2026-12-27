@@ -22,7 +22,9 @@
 //   attribute for acceleration, dolphins grace 0.96f) and applyFluidMovingSpeed /
 //   getFluidFallingAdjustedMovement (no gravity while sprinting; slow falling 0.01f gravity and
 //   the -0.003 clamp band), LivingEntity.tickMovement jump-in-fluid (jumpFromGround 0.42 /
-//   swimUpward 0.04 / jumping cooldown), and Baritone Movement.java's waterline constants.
+//   swimUpward 0.04 / jumping cooldown), climbable travel (o() horizontal clamp ±0.15 and
+//   sneak hold; post-move climb jump delta.y = 0.2 for #climbable blocks and open trapdoors over
+//   ladders, with gravity and 0.98f air drag), and Baritone Movement.java's waterline constants.
 //   Known residual ordering gap: vanilla baseTick applies the fluid current push and zeroes
 //   |velocity| < 0.003 before tickMovement, while the extension pre-applies the jump/swim-pull
 //   deltas before prismarine's simulatePlayer runs its push/threshold; horizontal water flow is
@@ -1164,6 +1166,47 @@ function isClimbableAt (world: WorldLike, pos: VecLike): boolean {
   return blockBooleanProperty(below, 'waterlogged') === blockBooleanProperty(block, 'waterlogged')
 }
 
+let cachedLadderBlockId: number | null = null
+
+function getLadderBlockId (): number {
+  if (cachedLadderBlockId === null) {
+    const registry = registryFactory('1.21.4') as unknown as {
+      blocksByName: Record<string, { id: number } | undefined>
+    }
+    cachedLadderBlockId = registry.blocksByName.ladder?.id ?? 0
+  }
+  return cachedLadderBlockId
+}
+
+/**
+ * prismarine-physics 1.11's isOnLadder only knows the hardcoded 1.18-era ladder/vine/
+ * scaffolding/trapdoor ids (missing weeping/twisting/cave vines and using a different trapdoor
+ * predicate). Wrap the world handed to the wrapped simulatePlayer so every 1.21.4 #climbable
+ * position (including the open-trapdoor-over-ladder case) looks like a ladder to prismarine,
+ * while preserving block shapes/properties for collision and fluid scans. While flying,
+ * Player.onClimbable() is false, so hide climbable types from prismarine instead.
+ */
+function createClimbableWorldView (world: WorldLike, hide: boolean): WorldLike {
+  const ladderId = getLadderBlockId()
+  return {
+    getBlock (pos: Vec3): BlockLike | null {
+      const block = world.getBlock(pos)
+      if (block === null || block === undefined) return block
+      const name = typeof block.name === 'string' ? block.name : ''
+      if (!CLIMBABLE_BLOCK_NAMES.has(name) && !name.endsWith('_trapdoor')) return block
+      if (!isClimbableAt(world, pos)) return block
+      const proxy = Object.create(block) as BlockLike
+      Object.defineProperty(proxy, 'type', {
+        value: hide ? 0 : ladderId,
+        writable: true,
+        enumerable: true,
+        configurable: true
+      })
+      return proxy
+    }
+  }
+}
+
 interface BotPhysicsLike {
   simulatePlayer(state: PhysicsStateLike, world: WorldLike): PhysicsStateLike
   [key: string]: unknown
@@ -1603,6 +1646,16 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       state.jumpQueued = false
       jumpTicksAfter = 0
     }
+    // LivingEntity.travel's o(delta) vertical climb clamp (before moveEntity, after jump):
+    // max(y, -0.15), raised to 0 while sneaking except on scaffolding. The horizontal clamp and
+    // the post-move 0.2 climb jump are applied around prismarine's normal branch below.
+    if (!preFlying && !touchingWater && !lavaScan.touching && !fallFlyingBox &&
+        hasWorld && isClimbableAt(world, pos)) {
+      const feetBlock = world.getBlock(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)))
+      const onScaffolding = feetBlock !== null && feetBlock !== undefined && feetBlock.name === 'scaffolding'
+      const minY = sneaking && !onScaffolding ? 0 : -0.15
+      state.vel.y = Math.max(state.vel.y, minY)
+    }
     if (swimming && touchingWater && !preFlying) {
       // Player.travel: pull vertical velocity toward the look vector's y
       const lookY = Math.sin(state.pitch) // mineflayer pitch is negated: sin(mfPitch) == vanilla look.y
@@ -1619,6 +1672,10 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     // movement branch (after the jump boost / swim pull above)
     const yAtBranchStart = state.vel.y
     const preOnGround = Boolean(state.onGround)
+    // prismarine's elytra branch condition at moveEntityWithHeading entry (before it can clear
+    // elytraFlying after landing); needed to distinguish normal-branch climbable handling.
+    const preElytraBranch = Boolean(state.elytraFlying) && Boolean(state.elytraEquipped) &&
+      !preOnGround && !((finiteNumber(state.levitation) ?? 0) > 0)
 
     // 4. Vanilla LivingEntity.travel water branch acceleration/drag inputs. prismarine blends
     //    depth strider with a hardcoded 0.7 acceleration base and 0.8/0.546 doubles, so its
@@ -1662,9 +1719,10 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     physicsWithDimensions.playerHeight = physicsHeight
     physicsWithDimensions.waterInertia = FLOAT_0_8
     physicsWithDimensions.liquidAcceleration = FLOAT_0_02
+    const simulationWorld = hasWorld ? createClimbableWorldView(world, preFlying) : world
     let result: PhysicsStateLike
     try {
-      result = this.originalSimulatePlayer.call(this.botPhysics, state, world)
+      result = this.originalSimulatePlayer.call(this.botPhysics, state, simulationWorld)
     } finally {
       if (hadHalfWidth) {
         physicsWithDimensions.playerHalfWidth = savedHalfWidth
@@ -1696,6 +1754,7 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     }
     postState.lavaHeight = lavaScan.height
     const originalInWater = postState.isInWater === true
+    const originalInLava = postState.isInLava === true
 
     // 6. Vanilla water travel corrections vs prismarine-physics 1.11:
     //    - LivingEntity.travel: float32 horizontal drag / acceleration with
@@ -1731,9 +1790,15 @@ class PhysicsExtensionImpl implements PhysicsExtension {
           postState.vel.y === FALLING_CLAMPED_Y &&
           Math.abs(expectedClampInputMotionY - FALLING_BAND_LEGACY) >= FALLING_BAND_HALF &&
           Math.abs(expectedClampInputMotionY - slowFallingOver16) < FALLING_BAND_HALF
-        const moveVelocityY = engineReportedClamp
-          ? prismarineBranchY
-          : (postState.vel.y + waterGravity * prismarineGravityMultiplier) / waterInertia
+        // LivingEntity.travel water branch: horizontal collision while on a climbable sets
+        // delta.y = 0.2 before the 0.8f y drag and getFluidFallingAdjustedMovement.
+        const waterClimb = hasWorld && postState.isCollidedHorizontally === true &&
+          isClimbableAt(world, postState.pos ?? pos)
+        const moveVelocityY = waterClimb
+          ? 0.2
+          : engineReportedClamp
+            ? prismarineBranchY
+            : (postState.vel.y + waterGravity * prismarineGravityMultiplier) / waterInertia
         const motionY = moveVelocityY * FLOAT_0_8
         const vanillaFalling = yAtBranchStart <= 0
         const gravityAttribute = resolveGravity(state, bot)
@@ -1753,6 +1818,27 @@ class PhysicsExtensionImpl implements PhysicsExtension {
         }
         postState.vel.y = finalY
       }
+    }
+
+    // 6b. Vanilla LivingEntity.travel normal/air branch climbable jump: a() sets delta.y = 0.2
+    //     after moveEntity when (horizontalCollision || jumping) && onClimbable(), then l()
+    //     applies levitation/gravity and the 0.98f air drag. prismarine's own post-move climb
+    //     jump was suppressed with control.jump=false in step 3; its horizontal clamp (±0.15)
+    //     and sneak hold (>= 0 / -0.15) come from the wrapped world view above.
+    const postPos = postState.pos ?? pos
+    const normalTravelBranch = !preFlying && !originalInWater && !originalInLava && !preElytraBranch
+    if (normalTravelBranch && hasWorld && isClimbableAt(world, postPos) &&
+        (wantsJump || postState.isCollidedHorizontally === true)) {
+      let y = 0.2 // LivingEntity a(): new Vec3(dx, 0.2, dz)
+      const levitation = finiteNumber(state.levitation) ?? 0
+      if (levitation > 0) {
+        y += (0.05 * levitation - y) * 0.2
+      } else {
+        // y = 0.2 > 0 here, so LivingEntity.fn() uses the normal gravity attribute (no slow drop)
+        y -= resolveGravity(state, bot)
+      }
+      y *= physicsNumber(this.botPhysics, 'airdrag', F32(0.98))
+      postState.vel.y = y
     }
 
     // 7. Publish vanilla-derived state on bot.entity (prismarine's apply() does not write yaw/
