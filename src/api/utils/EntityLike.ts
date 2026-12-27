@@ -14,6 +14,12 @@ export interface EntityLike {
   getEyeHeight(pose?: string): number
   getBoundingBox(): AABB
   getName(): string
+  /**
+   * Optional adapter classification adapting `entity instanceof net.minecraft.world.entity.Mob`
+   * (hostile and passive mobs; excludes players, items, projectiles, vehicles and immobile
+   * entities). Mineflayer adapters map the minecraft-data entity category here.
+   */
+  isMob?(): boolean
   isSneaking?(): boolean
   getWidth?(): number
   getHeight?(): number

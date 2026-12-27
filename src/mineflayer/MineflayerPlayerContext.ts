@@ -68,6 +68,17 @@ class MineflayerEntity implements EntityLike {
     return this.entity.username ?? this.entity.name ?? ''
   }
 
+  isMob (): boolean {
+    // mineflayer sets entity.kind from minecraft-data's entity category; Hostile/Passive mobs
+    // are the categories whose Java classes extend Mob (players/items/projectiles/vehicles/immobile
+    // entities do not). Fall back to entity.type === 'mob' for entities without category data.
+    const kind = this.entity.kind
+    if (typeof kind === 'string') {
+      return kind === 'Hostile mobs' || kind === 'Passive mobs'
+    }
+    return this.entity.type === 'mob'
+  }
+
   isSneaking (): boolean {
     return this.entity.crouching === true || this.entity.isSneaking === true
   }

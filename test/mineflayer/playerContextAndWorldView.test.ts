@@ -125,6 +125,29 @@ describe('MineflayerPlayerContext', () => {
     expect(blockHit.getDirection().name).toBe('up')
   })
 
+  it('classifies entities as mobs from the minecraft-data category and prefers that over names', () => {
+    const bot = makeBot()
+    ;(bot as unknown as { entities: Record<string, unknown> }).entities = {
+      1: { position: new Vec3(1, 64, 1), name: 'zombie', kind: 'Hostile mobs' },
+      2: { position: new Vec3(2, 64, 1), name: 'cow', kind: 'Passive mobs' },
+      3: { position: new Vec3(3, 64, 1), name: 'player', username: 'Zombie', type: 'player' },
+      4: { position: new Vec3(4, 64, 1), name: 'armor_stand', kind: 'Immobile' },
+      5: { position: new Vec3(5, 64, 1), name: 'arrow', kind: 'Projectiles' },
+      6: { position: new Vec3(6, 64, 1), name: 'mystery', type: 'mob' }
+    }
+    const { baritone } = makeBaritone({} as IWorldData)
+    const ctx = new MineflayerPlayerContext(baritone, bot)
+    const mobs = Object.fromEntries([...ctx.entities()].map(e => [e.getName(), e.isMob?.()]))
+    expect(mobs).toEqual({
+      Zombie: false,
+      zombie: true,
+      cow: true,
+      armor_stand: false,
+      arrow: false,
+      mystery: true
+    })
+  })
+
   it('throws a clear error when no world data is loaded', () => {
     const bot = makeBot()
     const { baritone } = makeBaritone(null)
