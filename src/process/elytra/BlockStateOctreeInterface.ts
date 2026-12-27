@@ -14,9 +14,8 @@ export class BlockStateOctreeInterface {
 
   // The chunk the last lookup fell in, so that a run of lookups inside one chunk costs one table lookup.
   private chunk: Chunk | null = null
-  // Guarantee that the first lookup will fetch the context by setting MAX_VALUE
-  private prevChunkX = Number.MAX_SAFE_INTEGER
-  private prevChunkZ = Number.MAX_SAFE_INTEGER
+  private prevChunkX: number | null = null
+  private prevChunkZ: number | null = null
 
   constructor (context: NetherPathfinderContext) {
     this.context = context
@@ -36,7 +35,7 @@ export class BlockStateOctreeInterface {
     }
     const chunkX = x >> 4
     const chunkZ = z >> 4
-    if (((chunkX ^ this.prevChunkX) | (chunkZ ^ this.prevChunkZ)) !== 0) {
+    if (this.chunk === null || chunkX !== this.prevChunkX || chunkZ !== this.prevChunkZ) {
       this.prevChunkX = chunkX
       this.prevChunkZ = chunkZ
       this.chunk = this.pathfinder.getChunkOrDefault(chunkX, chunkZ, true)

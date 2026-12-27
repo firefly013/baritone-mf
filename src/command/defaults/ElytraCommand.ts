@@ -7,9 +7,10 @@ import { TabCompleteHelper } from '../../api/command/helpers/TabCompleteHelper'
 import { ChatFormatting } from '../../api/command/ChatFormatting'
 import type { Goal } from '../../api/pathing/goals/Goal'
 import { Command } from '../Command'
+import { seedToBigInt } from '../../process/elytra/seed'
 
-const OLD_2B2T_SEED = -4100785268875389365
-const NEW_2B2T_SEED = 146008555100680
+const OLD_2B2T_SEED = -4100785268875389365n
+const NEW_2B2T_SEED = 146008555100680n
 
 export class ElytraCommand extends Command {
   constructor (baritone: IBaritoneCommandHost) {
@@ -73,7 +74,7 @@ export class ElytraCommand extends Command {
   private warn2b2t (): void {
     const settings = this.baritone.settings()
     if (settings.elytraPredictTerrain.value) {
-      const seed = settings.elytraNetherSeed.value
+      const seed = seedToBigInt(settings.elytraNetherSeed.value)
       if (seed !== NEW_2B2T_SEED && seed !== OLD_2B2T_SEED) {
         this.logDirect("It looks like you're on 2b2t, but elytraNetherSeed is incorrect.")
         this.logDirect(this.suggest2b2tSeeds())
@@ -109,9 +110,10 @@ export class ElytraCommand extends Command {
       if (!settings.elytraPredictTerrain.value) {
         gatekeep5 += prefix + 'elytraPredictTerrain is currently disabled. '
       } else {
-        if (settings.elytraNetherSeed.value === NEW_2B2T_SEED) {
+        const currentSeed = seedToBigInt(settings.elytraNetherSeed.value)
+        if (currentSeed === NEW_2B2T_SEED) {
           gatekeep5 += 'You are using the newer seed. '
-        } else if (settings.elytraNetherSeed.value === OLD_2B2T_SEED) {
+        } else if (currentSeed === OLD_2B2T_SEED) {
           gatekeep5 += 'You are using the older seed. '
         } else {
           gatekeep5 += 'Defaulting to the newer seed. '
@@ -120,7 +122,7 @@ export class ElytraCommand extends Command {
       }
       gatekeep += gatekeep5
     } else {
-      if (settings.elytraNetherSeed.value === NEW_2B2T_SEED) {
+      if (seedToBigInt(settings.elytraNetherSeed.value) === NEW_2B2T_SEED) {
         let gatekeep5 = "Baritone doesn't know the seed of your world. Set it with: " + prefix + 'set elytraNetherSeed seedgoeshere\n'
         gatekeep5 += 'For the time being, elytraPredictTerrain is defaulting to false since the seed is unknown.'
         gatekeep += gatekeep5

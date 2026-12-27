@@ -5,7 +5,7 @@ import type { Dimension } from './pathfinder/NetherPathfinder'
 export type BlockTuple = [number, number, number]
 
 export interface ElytraWorkerInitData {
-  seed: number
+  seed: number | bigint
   cacheDir: string | null
   dimension: Dimension
   maxHeight: number

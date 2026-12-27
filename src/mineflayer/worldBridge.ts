@@ -76,8 +76,35 @@ function isSingleValueData (data: ChunkSectionDataLike): boolean {
  * sections can be copied directly without allocating a Vec3 per block. Fakes/columns
  * without sections fall back to ColumnLike#getBlockStateId with a reused Vec3 and world
  * coordinates (the original ColumnLike contract used by test fakes).
+ *
+ * A capture is reused for the rest of the current synchronous turn for the same bot and
+ * chunk: wireBotEvents captures once for GameEventHandler, whose events synchronously reach
+ * listeners such as ElytraBehavior.onChunkEvent; without this, the listener's world.getChunk
+ * would allocate a second identical snapshot. The cache is cleared in a microtask so later
+ * ticks and block updates always read fresh state.
  */
+const recentCaptures = new WeakMap<object, { chunkX: number; chunkZ: number; snapshot: ChunkSnapshot | null }>()
+const clearScheduled = new WeakSet<object>()
+
 export function captureChunk (bot: Bot, chunkX: number, chunkZ: number): ChunkSnapshot | null {
+  const botKey = bot as unknown as object
+  const recent = recentCaptures.get(botKey)
+  if (recent !== undefined && recent.chunkX === chunkX && recent.chunkZ === chunkZ) {
+    return recent.snapshot
+  }
+  const snapshot = captureChunkUncached(bot, chunkX, chunkZ)
+  recentCaptures.set(botKey, { chunkX, chunkZ, snapshot })
+  if (!clearScheduled.has(botKey)) {
+    clearScheduled.add(botKey)
+    queueMicrotask(() => {
+      clearScheduled.delete(botKey)
+      recentCaptures.delete(botKey)
+    })
+  }
+  return snapshot
+}
+
+function captureChunkUncached (bot: Bot, chunkX: number, chunkZ: number): ChunkSnapshot | null {
   const column = getColumnSource(bot).getColumn(chunkX, chunkZ)
   if (column == null) return null
   const game = bot.game as unknown as { minY?: number; height?: number }

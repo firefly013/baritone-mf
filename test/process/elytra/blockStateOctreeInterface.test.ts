@@ -92,4 +92,48 @@ describe('BlockStateOctreeInterface', () => {
     expect(boi.get0(80, 64, 80)).toBe(true) // still the default-solid missing chunk
     context.destroy()
   })
+
+  it('handles first lookups in negative chunks and chunk switches without sentinel bitwise truncation', async () => {
+    const world = new FakeWorld()
+    const factory = createFakeElytraWorkerFactory(inlineElytraHandler)
+    const context = new NetherPathfinderContext(146008555100680n, null, world, {
+      settings: new Settings(),
+      dimension: NETHER,
+      createWorker: factory.createWorker
+    })
+    const snapshot = (chunkX: number, chunkZ: number, solidAt?: [number, number, number]): ChunkSnapshot => {
+      const states = new Uint16Array(256 * 256).fill(AIR.stateId)
+      if (solidAt !== undefined) {
+        const [x, y, z] = solidAt
+        states[(y * 256) + (z * 16) + x] = STONE.stateId
+      }
+      return { chunkX, chunkZ, minY: 0, height: 256, states }
+    }
+    context.queueForPacking(snapshot(-1, -1)) // all air
+    context.queueForPacking(snapshot(-2, -3, [5, 64, 5])) // solid at world (-27, 64, -43)
+    context.queueForPacking(snapshot(0, 0)) // all air
+    context.queueForPacking(snapshot(1, 1)) // all air
+    await context.whenWritesDrained()
+
+    // First lookup ever is chunk (-1, -1): MAX_SAFE_INTEGER >> int32 == -1 made (-1 ^ -1) == 0,
+    // which skipped getChunkOrDefault and dereferenced a null chunk.
+    const boi = context.getBoi()
+    expect(() => boi.get0(-1, 64, -1)).not.toThrow()
+    expect(boi.get0(-1, 64, -1)).toBe(false)
+    expect(boi.get0(-16, 64, -16)).toBe(false)
+
+    // Switch from (-1,-1) to another negative solid chunk, then positive, then missing chunk.
+    expect(boi.get0(-27, 64, -43)).toBe(true)
+    expect(boi.get0(-28, 64, -43)).toBe(false)
+    expect(boi.get0(20, 64, 20)).toBe(false)
+    expect(boi.get0(-27, 64, -43)).toBe(true)
+    expect(boi.get0(100, 64, 100)).toBe(true) // default-solid missing chunk (5,5)
+    expect(boi.get0(-1, 64, -1)).toBe(false)
+
+    // A fresh interface whose first lookup is a negative solid chunk and one whose first is (0,0).
+    expect(context.getBoi().get0(-27, 64, -43)).toBe(true)
+    expect(context.getBoi().get0(0, 64, 0)).toBe(false)
+    expect(context.getBoi().get0(5, 64, 5)).toBe(false)
+    context.destroy()
+  })
 })

@@ -3,6 +3,7 @@ import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
 import { MineflayerPlayer } from '../../../src/mineflayer/player'
 import { MineflayerPlayerContext } from '../../../src/mineflayer/MineflayerPlayerContext'
+import { captureChunk } from '../../../src/mineflayer/worldBridge'
 import type { IBaritone } from '../../../src/api/IBaritone'
 import type { IWorldData } from '../../../src/api/cache/IWorldData'
 import { ElytraBehavior } from '../../../src/process/elytra/ElytraBehavior'
@@ -99,5 +100,30 @@ describe('Elytra adapter hooks', () => {
     expect(other.getAttachedToTargetId?.()).toBe(122)
     const playerEntity = entities.find(e => e.getId?.() === 77)!
     expect(playerEntity.getName()).toBe('bot')
+  })
+
+  it('reuses one same-turn chunk capture and refreshes after the turn', async () => {
+    let getBlockStateIdCalls = 0
+    const column = {
+      minY: 0,
+      worldHeight: 16,
+      getBlockStateId: () => {
+        getBlockStateIdCalls++
+        return 0
+      }
+    }
+    const bot = {
+      game: { minY: 0, height: 16 },
+      world: { getColumn: (cx: number, cz: number) => (cx === 0 && cz === 0 ? column : null) }
+    } as unknown as Bot
+    const first = captureChunk(bot, 0, 0)!
+    const second = captureChunk(bot, 0, 0)!
+    expect(second).toBe(first)
+    expect(getBlockStateIdCalls).toBe(16 * 256)
+    await Promise.resolve()
+    const fresh = captureChunk(bot, 0, 0)!
+    expect(fresh).not.toBe(first)
+    expect(getBlockStateIdCalls).toBe(2 * 16 * 256)
+    expect(captureChunk(bot, 1, 0)).toBeNull()
   })
 })

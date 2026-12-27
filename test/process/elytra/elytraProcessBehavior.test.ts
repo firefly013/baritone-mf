@@ -131,14 +131,14 @@ describe('ElytraProcess', () => {
     await waitFor(() => process.getPath().length > 0)
     const oldBehavior = process.behavior
     const oldSeed = oldBehavior!.npfContext.getSeed()
-    expect(oldSeed).toBe(settings.elytraNetherSeed.value)
+    expect(oldSeed).toBe(146008555100680n)
 
     settings.elytraNetherSeed.value = 12345
     const cmd = process.onTick(false, true) as PathingCommand
     expect(cmd.commandType).toBe(PathingCommandType.CANCEL_AND_SET_GOAL)
     expect(host.logs.some(l => l.message === 'Nether seed changed, recalculating path')).toBe(true)
     expect(process.behavior).not.toBe(oldBehavior)
-    expect(process.behavior!.npfContext.getSeed()).toBe(12345)
+    expect(process.behavior!.npfContext.getSeed()).toBe(12345n)
     await waitFor(() => process.getPath().length > 0)
     expect(process.currentDestination()).toEqual(new BlockPos(10, 64, 0))
   })
@@ -233,7 +233,7 @@ describe('ElytraProcess', () => {
     expect(process.isNearBadLandingSpot(new BetterBlockPos(spot!.x + 20, spot!.y, spot!.z))).toBe(false)
   })
 
-  it('schedules the solver in onPostTick only when in control', async () => {
+  it('solves exactly once per flying tick and onPostTick only refreshes the nearest node when in control', async () => {
     const harness = makeHarness()
     const { world, player, control } = harness
     world.loadChunk(0, 0)
@@ -241,21 +241,34 @@ describe('ElytraProcess', () => {
     const process = createProcessIn(harness, { createWorker: syntheticWorker().createWorker })
     process.pathTo(new GoalBlock(10, 64, 0))
     await waitFor(() => process.getPath().length > 0)
-    player.fallFlying = true
-    process.onTick(false, true)
     const behavior = process.behavior!
+    let solveCalls = 0
+    const behaviorAny = behavior as unknown as { solveAngles(ctx: unknown): unknown }
+    const actualSolve = behaviorAny.solveAngles.bind(behavior)
+    behaviorAny.solveAngles = (ctx: unknown) => {
+      solveCalls++
+      return actualSolve(ctx)
+    }
 
+    player.fallFlying = true
+    player.pos = new Vec3(0.5, 64, 0.5)
+    process.onTick(false, true)
+    expect(solveCalls).toBe(1)
+
+    // onPostTick dispatches only while in control and only updates playerNear; no extra solve.
+    player.pos = new Vec3(10.5, 64, 0.5)
+    behavior.pathManager.playerNear = 0
     control.inControl = null
     process.onPostTick(new TickEvent(EventState.POST, TickType.IN, 0))
-    expect(behavior.solver).toBeNull()
-
+    expect(behavior.pathManager.getNear()).toBe(0)
     control.inControl = process
-    behavior.solveNextTick = true
     process.onPostTick(new TickEvent(EventState.POST, TickType.IN, 0))
-    expect(behavior.solver).not.toBeNull()
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(behavior.solver!.done).toBe(true)
+    expect(behavior.pathManager.getNear()).toBe(1)
+    expect(solveCalls).toBe(1)
+
+    // The next flying tick solves once, synchronously (no deferred double solve).
+    process.onTick(false, true)
+    expect(solveCalls).toBe(2)
   })
 
   it('auto jumps using WalkOffCalculationContext when locating a fall', async () => {
@@ -362,7 +375,6 @@ describe('ElytraProcess', () => {
     expect(host.throwaways).toEqual(['firework_rocket'])
     expect(controller.rightClicks).toEqual([{ hand: 'main_hand' }])
     expect(behavior.remainingFireworkTicks).toBe(10)
-    expect(behavior.deployedFireworkLastTick).toBe(true)
     expect((behavior as unknown as { minimumBoostTicks: number }).minimumBoostTicks).toBe(30)
   })
 

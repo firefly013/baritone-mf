@@ -19,7 +19,7 @@ export interface ElytraWorkerLike {
 }
 
 export interface ElytraWorkerClientOptions {
-  seed: number
+  seed: number | bigint
   cacheDir: string | null
   dimension: Dimension
   maxHeight: number

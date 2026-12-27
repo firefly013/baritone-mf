@@ -139,8 +139,9 @@ function serializeValue (type: SettingType, value: unknown, name: string): strin
     case 'Boolean':
       return String(value)
     case 'Integer':
-    case 'Long':
       return String(value)
+    case 'Long':
+      return typeof value === 'bigint' ? value.toString() : String(value)
     case 'Float':
     case 'Double':
       return floatingToString(value as number)
@@ -294,7 +295,7 @@ function parseIntegerString (raw: string): number {
   return value === 0 ? 0 : value
 }
 
-function parseLongString (raw: string): number {
+function parseLongString (raw: string): number | bigint {
   if (!/^[+-]?\d+$/.test(raw)) {
     throw new Error(`For input string: "${raw}"`)
   }
@@ -302,7 +303,13 @@ function parseLongString (raw: string): number {
   if (value < -(1n << 63n) || value > (1n << 63n) - 1n) {
     throw new Error(`For input string: "${raw}"`)
   }
-  return Number(raw)
+  // Values that fit in a JS safe integer stay numbers (settings such as timeouts are
+  // consumed as numbers); wider Long values stay exact as bigints.
+  if (value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    const number = Number(value)
+    return number === 0 ? 0 : number
+  }
+  return value
 }
 
 function parseFloatingString (raw: string): number {
