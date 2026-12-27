@@ -26,6 +26,11 @@ const ENTITY_DEFAULT_WIDTH = 0.6
 const ENTITY_DEFAULT_HEIGHT = 1.8
 const ENTITY_DEFAULT_EYE_HEIGHT = 1.62
 
+// minecraft-data 1.21.4 entity.type values found in the Mob categories (Hostile/Passive mobs).
+const MOB_ENTITY_TYPES = new Set(['mob', 'hostile', 'animal', 'passive', 'ambient', 'water_creature'])
+// minecraft-data 1.21.4 enderman metadataKeys: index 17 is 'creepy'.
+const ENDERMAN_CREEPY_METADATA_INDEX = 17
+
 class MineflayerEntity implements EntityLike {
   private readonly entity: Record<string, any>
 
@@ -68,15 +73,33 @@ class MineflayerEntity implements EntityLike {
     return this.entity.username ?? this.entity.name ?? ''
   }
 
-  isMob (): boolean {
+  isMob (): boolean | undefined {
     // mineflayer sets entity.kind from minecraft-data's entity category; Hostile/Passive mobs
     // are the categories whose Java classes extend Mob (players/items/projectiles/vehicles/immobile
-    // entities do not). Fall back to entity.type === 'mob' for entities without category data.
+    // entities do not). Without kind, use minecraft-data's entity.type values: mob categories use
+    // mob/hostile/animal/passive/ambient/water_creature; player/projectile/living/orb/global and
+    // other are not Mob. Without either field, return undefined so Avoidance's name-registry
+    // fallback can classify the entity.
     const kind = this.entity.kind
     if (typeof kind === 'string') {
       return kind === 'Hostile mobs' || kind === 'Passive mobs'
     }
-    return this.entity.type === 'mob'
+    const type = this.entity.type
+    if (typeof type === 'string') {
+      return MOB_ENTITY_TYPES.has(type)
+    }
+    return undefined
+  }
+
+  isCreepy (): boolean | undefined {
+    if (this.entity.name !== 'enderman') {
+      return undefined
+    }
+    const metadata = this.entity.metadata
+    if (metadata === undefined || metadata === null) {
+      return undefined
+    }
+    return metadata[ENDERMAN_CREEPY_METADATA_INDEX] === true
   }
 
   isSneaking (): boolean {

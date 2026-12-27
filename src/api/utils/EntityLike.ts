@@ -17,9 +17,15 @@ export interface EntityLike {
   /**
    * Optional adapter classification adapting `entity instanceof net.minecraft.world.entity.Mob`
    * (hostile and passive mobs; excludes players, items, projectiles, vehicles and immobile
-   * entities). Mineflayer adapters map the minecraft-data entity category here.
+   * entities). Mineflayer adapters map the minecraft-data entity category/type here; return
+   * undefined when the adapter cannot classify the entity so callers can fall back to names.
    */
-  isMob?(): boolean
+  isMob?(): boolean | undefined
+  /**
+   * Optional adapter hook adapting EnderMan#isCreepy() (mineflayer stores the 1.21.4 `creepy`
+   * metadata entry at index 17). undefined when the adapter has no metadata for the entity.
+   */
+  isCreepy?(): boolean | undefined
   isSneaking?(): boolean
   getWidth?(): number
   getHeight?(): number

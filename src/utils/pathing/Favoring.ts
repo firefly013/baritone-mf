@@ -3,7 +3,8 @@
 // Adaptations:
 // - Upstream has a second constructor (IPlayerContext, IPath, CalculationContext) applying
 //   Avoidance.create(ctx). It is ported as an overload taking (ctx, previous, context, settings?);
-//   settings default to ctx.settings?.() (upstream reads static Baritone.settings()).
+//   settings default to ctx.settings?.() and then context.baritone.settings() (upstream reads
+//   static Baritone.settings()), with an explicit 4th argument overriding both.
 // - Long2DoubleOpenHashMap#defaultReturnValue(1.0D) is represented by Map<bigint, number>;
 //   calculate() returns map.get(hash) ?? 1.0 and Avoidance#applySpherical reads missing cells as 1.0
 //   before multiplying, matching fastutil's default return value.
@@ -19,8 +20,11 @@ import { Avoidance } from './Avoidance'
 /** Structural subset of CalculationContext used by Favoring. */
 export interface FavoringContext {
   backtrackCostFavoringCoefficient: number
-  /** Optional upstream Helper.HELPER.logDebug hook; CalculationContext.baritone provides it. */
-  baritone?: { logDebug(message: string): void }
+  /** Optional upstream Helper.HELPER hooks; CalculationContext.baritone provides them. */
+  baritone?: {
+    logDebug(message: string): void
+    settings?(): Settings
+  }
 }
 
 export class Favoring {
@@ -45,7 +49,7 @@ export class Favoring {
     }
     const ctx = ctxOrPrevious as IPlayerContext
     this.applyPreviousPath(previousOrContext as IPath | null, context)
-    for (const avoid of Avoidance.create(ctx, settings)) {
+    for (const avoid of Avoidance.create(ctx, settings, context)) {
       avoid.applySpherical(this.favorings)
     }
     context.baritone?.logDebug('Favoring size: ' + this.favorings.size)

@@ -198,6 +198,34 @@ describe('Favoring avoidance wiring', () => {
     expect(favoring.calculate(hash(2, 64, 0))).toBe(1.0)
   })
 
+  it('falls back to CalculationContext.baritone.settings() when ctx has no settings()', () => {
+    const settings = new Settings()
+    settings.avoidance.value = true
+    settings.mobSpawnerAvoidanceCoefficient.value = 1.0
+    settings.mobAvoidanceCoefficient.value = 2
+    settings.mobAvoidanceRadius.value = 1
+    const logs: string[] = []
+    const ctx = new FakeCtx(
+      new BetterBlockPos(0, 64, 0),
+      [entityAt(0, 64, 0, 'zombie', true)],
+      fakeCachedWorld()
+    )
+    const calculationContext = {
+      backtrackCostFavoringCoefficient: 0.5,
+      baritone: {
+        settings: () => settings,
+        logDebug: (message: string) => { logs.push(message) }
+      }
+    }
+
+    const favoring = new Favoring(ctx, null, calculationContext)
+    expect(favoring.calculate(hash(0, 64, 0))).toBeCloseTo(2)
+    expect(favoring.calculate(hash(1, 64, 0))).toBeCloseTo(2)
+    expect(favoring.calculate(hash(2, 64, 0))).toBe(1.0)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatch(/^Favoring size: \d+$/)
+  })
+
   it('throws when settings are unavailable from ctx and no settings argument is given', () => {
     const ctx = new FakeCtx(new BetterBlockPos(0, 64, 0), [], fakeCachedWorld())
     expect(() => new Favoring(ctx, null, { backtrackCostFavoringCoefficient: 0.5 }))
