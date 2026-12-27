@@ -4,7 +4,7 @@ import type { Vec3 } from 'vec3'
 import type { BlockPos } from './BlockPos'
 import type { HitResult } from './HitResult'
 import type { WorldBorderLike } from './WorldBorderLike'
-import type { LoadedChunkSource } from '../../utils/WorldView'
+import type { ChunkSnapshot, LoadedChunkSource } from '../../utils/WorldView'
 import type { BlockState } from '../../utils/BlockState'
 
 export interface ClipOptions {
@@ -24,4 +24,6 @@ export interface WorldLike extends LoadedChunkSource {
   dimensionType?(): { ultraWarm(): boolean }
   /** Disconnect from the server (used by disconnectOnArrival). */
   disconnect?(): void
+  /** Capture a loaded chunk column (MineflayerWorldView); used by WorldScanner#repack. */
+  getChunk?(chunkX: number, chunkZ: number): ChunkSnapshot | null
 }

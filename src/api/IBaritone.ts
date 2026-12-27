@@ -1,7 +1,7 @@
 // Ported from Baritone (LGPL-3.0): src/api/java/baritone/api/IBaritone.java
 //
-// Phase 1 subset: process getters for processes added in Phase 2+, getSelectionManager(),
-// getCommandManager() and openClick() are added when those modules land.
+// Phase 1/2A subset: process getters for processes still landing in later phases,
+// getSelectionManager(), getCommandManager() and openClick() are added when those modules land.
 
 import type { IPathingBehavior } from './behavior/IPathingBehavior'
 import type { ILookBehavior } from './behavior/ILookBehavior'
@@ -10,6 +10,7 @@ import type { IPlayerContext } from './utils/IPlayerContext'
 import type { IWorldProvider } from './cache/IWorldProvider'
 import type { IPathingControlManager } from './pathing/calc/IPathingControlManager'
 import type { ICustomGoalProcess } from './process/ICustomGoalProcess'
+import type { IGetToBlockProcess } from './process/IGetToBlockProcess'
 import type { IEventBus } from './event/listener/IEventBus'
 import type { Settings } from './Settings'
 import type { Goal } from './pathing/goals/Goal'
@@ -33,4 +34,7 @@ export interface IBaritone {
   getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
   /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional like getElytraProcess. */
   getInventoryBehavior?(): { hasGenericThrowaway(): boolean }
+  getGetToBlockProcess(): IGetToBlockProcess
+  /** Concrete Baritone exposes this like upstream (InventoryBehavior's stationary-move hook). */
+  getInventoryPauserProcess?(): { stationaryForInventoryMove(): boolean }
 }
