@@ -44,7 +44,7 @@ const EPS = 1e-7
 // Matches VoxelShape#calculateFace's POSITIVE slice search literal.
 const FACE_SEARCH_POSITION = 0.9999999
 
-function isBaseFireBlock (state: BlockState): boolean {
+export function isBaseFireBlock (state: BlockState): boolean {
   return BASE_FIRE_BLOCKS.has(state.getName())
 }
 
