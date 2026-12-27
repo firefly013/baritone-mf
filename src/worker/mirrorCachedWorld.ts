@@ -110,6 +110,10 @@ export class MirrorCachedWorld implements ICachedWorld {
     this.dimension = dimension
   }
 
+  getDimension (): DimensionInfo {
+    return this.dimension
+  }
+
   get chunkCount (): number {
     let count = 0
     for (const region of this.regions.values()) {

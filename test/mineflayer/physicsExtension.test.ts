@@ -943,6 +943,13 @@ describe('physics extension start_fall_flying bridge (vanilla LocalPlayer.aiStep
       expect(bot.writes).toHaveLength(0)
     }
 
+    // PlayerState.flying alone (entity.flying not set) also suppresses start_fall_flying.
+    const stateFlyingBot = makeElytraBot({ onGround: false })
+    const stateFlying = makeElytraState(stateFlyingBot, { jump: true })
+    stateFlying.flying = true
+    stateFlyingBot.physics.simulatePlayer(stateFlying, AIR_WORLD())
+    expect(stateFlyingBot.writes).toHaveLength(0)
+
     // Creative without active flight (abilities.mayfly, flying=false) can still start gliding.
     const creative = makeElytraBot({ onGround: false })
     creative.abilities = { flying: false, mayFly: true }

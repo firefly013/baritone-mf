@@ -107,7 +107,8 @@ describe('phase 1 E2E elytra (real 1.21.4 server)', () => {
       const commandManager = session.baritone.getCommandManager()
 
       // elytra command surface: supported, terms gate + goal path, reset, repack.
-      expect(elytra.isLoaded()).toBe(true)
+      // (ElytraProcess#isLoaded is unconditionally true in this port, so the command output is
+      // the meaningful check that the process answered.)
       expect(commandManager.execute('elytra supported')).not.toBeNull()
       expect(session.logs.at(-1)?.message).toBe('yes')
 

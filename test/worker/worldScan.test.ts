@@ -34,7 +34,7 @@ import type {
   ScanResultMessage,
   WorkerToMainMessage
 } from '../../src/worker/protocol'
-import type { PathWorkerState } from '../../src/worker/pathWorker'
+import { handleWorkerMessage, type PathWorkerState } from '../../src/worker/pathWorker'
 
 const STONE = BlockState.fromName('stone')
 const DIAMOND_ORE = BlockState.fromName('diamond_ore')
@@ -295,9 +295,50 @@ describe('worker world scan', () => {
       }, state) as ScanResultMessage
       expect(result.type).toBe('scanResult')
       expect(result.locations).toEqual([[5, 64, 5]])
-      // Disk-preloaded regions are ephemeral for the scan (mirror memory drops afterwards).
+      // Disk-preloaded regions are ephemeral for the scan (mirror memory drops afterwards) and
+      // reported so the path worker can mirror the same regions from disk.
+      expect(result.preloadedRegions).toEqual([[0, 0]])
       expect(state.cachedWorld.chunkCount).toBe(0)
       expect(state.cachedWorld.regionCount).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards disk-preloaded scan regions to the path worker cache mirror', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'baritone-scan-mirror-'))
+    try {
+      const region = new CachedRegion(0, 0, FLAT_DIMENSION)
+      region.packChunk(cachedSnapshotWith(0, 0, [[5, 64, 5, CHEST]]), FLAT_DIMENSION)
+      region.save(dir)
+      const pathState = makeWorkerState([])
+      const scanState = makeWorkerState([])
+      const pathFake = makeFakePathWorker(pathState)
+      const scanFake = makeFakePathWorker(scanState)
+      const client = new PathWorkerClient({
+        minY: FLAT_MIN_Y,
+        height: FLAT_HEIGHT,
+        dimension: FLAT_DIMENSION,
+        createWorker: () => pathFake.worker,
+        createScanWorker: () => scanFake.worker
+      })
+      const outcome = await client.scan({
+        filter: [{ block: 'chest', stateIds: [CHEST.stateId] }],
+        max: 64,
+        alreadyKnown: [],
+        blacklist: [],
+        dropped: [],
+        context: makeScanContextSnapshot(),
+        cacheDirectory: dir
+      })
+      expect(outcome.locations).toEqual([new BlockPos(5, 64, 5)])
+      await waitFor(() => pathState.cachedWorld.chunkCount === 1)
+      expect(pathState.cachedWorld.getLocationsOf('chest', 16, 5, 5, 2)).toEqual([new BlockPos(5, 64, 5)])
+      expect(pathFake.posted.some(m => m.type === 'cacheRegionLoad' &&
+        m.regionX === 0 && m.regionZ === 0 && m.cacheDirectory === dir)).toBe(true)
+      // The scan worker's own mirror stays ephemeral; only the path mirror keeps the region.
+      expect(scanState.cachedWorld.chunkCount).toBe(0)
+      await client.terminate()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -396,6 +437,7 @@ function makeFakePathWorker (state: PathWorkerState, options: { runScan?: boolea
         case 'cacheChunk': state.cachedWorld.putChunk(message); return
         case 'cacheChunkEvict': state.cachedWorld.evictChunk(message.chunkX, message.chunkZ); return
         case 'cacheRegionEvict': state.cachedWorld.evictRegion(message.regionX, message.regionZ); return
+        case 'cacheRegionLoad': handleWorkerMessage(message, state); return
         case 'scan': {
           if (!runScan) return
           const result = handleScanRequest(message, state)

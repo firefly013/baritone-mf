@@ -453,7 +453,21 @@ describe('persistence, selection, waypoints and dimension E2E (real 1.21.4 serve
       expect(cachedChunk!.height).toBe(384)
       expect(world2.cache.getRegion(0, 0)!.getBlock(chest.x, chest.y, chest.z)?.getName()).toBe('chest')
 
-      // reloadall reloads the in-memory region from disk without crashing or losing the cached chest.
+      // Mutate the in-memory region only (never saved): replace chunk (30,30) with an all-air
+      // chunk so the chest disappears from memory while the on-disk region still has it.
+      // reloadall must restore the disk copy, proving it is not a no-op.
+      const regionBeforeReload = world2.cache.getRegion(0, 0)!
+      regionBeforeReload.packChunk({
+        chunkX: 30,
+        chunkZ: 30,
+        minY: -64,
+        height: 384,
+        states: new Uint16Array(256 * 384)
+      })
+      expect(regionBeforeReload.getBlock(chest.x, chest.y, chest.z)?.getName()).not.toBe('chest')
+      expect(world2.cache.getLocationsOf('chest', 16, chest.x, chest.z, 0)
+        .some(pos => pos.x === chest.x && pos.y === chest.y && pos.z === chest.z)).toBe(false)
+
       mark = markSession(secondSession)
       cm2.execute('reloadall')
       expect(hasLogSince(secondSession, mark, 'Reloaded')).toBe(true)

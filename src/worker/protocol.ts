@@ -176,6 +176,20 @@ export interface ScanResultMessage {
   locations: BlockCoord[]
   /** Dropped positions not matched by prune (mutated copy from upstream searchWorld). */
   dropped: BlockCoord[]
+  /**
+   * Tracked-block regions the scan worker loaded from disk on its own thread. The path worker
+   * loads the same regions from disk into its cache mirror so pathing over disk-only cached
+   * chunks keeps the coverage the old main-thread preload used to provide.
+   */
+  preloadedRegions?: Array<[number, number]>
+}
+
+/** Ask the path worker to load a cached region from disk into its cache mirror. */
+export interface CacheRegionLoadMessage {
+  type: 'cacheRegionLoad'
+  regionX: number
+  regionZ: number
+  cacheDirectory: string
 }
 
 export interface ScanErrorMessage {
@@ -298,6 +312,7 @@ export type MainToWorkerMessage =
   | ChunkUnloadMessage
   | BlockUpdateMessage
   | CacheChunkMessage
+  | CacheRegionLoadMessage
   | CacheChunkEvictMessage
   | CacheRegionEvictMessage
   | ScanRequestMessage

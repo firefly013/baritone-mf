@@ -119,9 +119,11 @@ export function assertNoCalcFailed (
   mark: SessionMark,
   label: string
 ): void {
-  const failed = session.events.slice(mark.events).filter(event => event === PathEvent.CALC_FAILED)
+  const failed = session.events.slice(mark.events).filter(
+    event => event === PathEvent.CALC_FAILED || event === PathEvent.NEXT_CALC_FAILED
+  )
   if (failed.length > 0) {
-    throw new Error(`${label}: CALC_FAILED emitted ${failed.length} time(s)`)
+    throw new Error(`${label}: CALC_FAILED/NEXT_CALC_FAILED emitted ${failed.length} time(s)`)
   }
 }
 

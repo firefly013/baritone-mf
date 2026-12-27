@@ -149,6 +149,18 @@ function validateStepGeometry (moves: Moves, kind: PathStepDescriptor['kind'], s
         throw new Error(`Remote path step ${index}: ${name} ${src.toString()} -> ${dest.toString()} does not match the move offset`)
       }
       break
+    case 'DESCEND':
+      // DESCEND_* apply0 yields MovementDescend exactly one block below src along the move's column.
+      if (dest.x !== src.x + moves.xOffset || dest.y !== src.y - 1 || dest.z !== src.z + moves.zOffset) {
+        throw new Error(`Remote path step ${index}: ${name} ${src.toString()} -> ${dest.toString()} does not match the descend offset`)
+      }
+      break
+    case 'FALL':
+      // MovementFall has dynamicY: same horizontal column as the move direction, any lower y.
+      if (dest.x !== src.x + moves.xOffset || dest.z !== src.z + moves.zOffset || dest.y >= src.y) {
+        throw new Error(`Remote path step ${index}: ${name} ${src.toString()} -> ${dest.toString()} does not match the fall direction`)
+      }
+      break
     case 'DIAGONAL':
       if (dest.x !== src.x + moves.xOffset || dest.z !== src.z + moves.zOffset) {
         throw new Error(`Remote path step ${index}: ${name} ${src.toString()} -> ${dest.toString()} does not match the diagonal direction`)

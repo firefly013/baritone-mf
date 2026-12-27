@@ -712,12 +712,29 @@ describe('PathingBehavior', () => {
     expect(descendMove.calculatedWhileLoaded()).toBe(false)
     expect((descendMove as unknown as { movesName: string | null }).movesName).toBe('DESCEND_EAST')
 
+    // MovementFall moves one block horizontally in the DESCEND_* direction with dynamicY.
     const fall = new RemotePath(
-      [[0, 64, 0], [0, 60, 0]],
-      [{ move: 'DESCEND_EAST', kind: 'FALL', src: [0, 64, 0], dest: [0, 60, 0], cost: 9, calculatedWhileLoaded: true }],
-      new GoalBlock(0, 60, 0), 8, context
+      [[0, 64, 0], [1, 60, 0]],
+      [{ move: 'DESCEND_EAST', kind: 'FALL', src: [0, 64, 0], dest: [1, 60, 0], cost: 9, calculatedWhileLoaded: true }],
+      new GoalBlock(1, 60, 0), 8, context
     )
     expect(fall.movements()[0]).toBeInstanceOf(MovementFall)
+    expect(fall.movements()[0]!.getDest()).toEqual(new BetterBlockPos(1, 60, 0))
+
+    // Rejects step descriptors whose geometry contradicts the move (DESCEND/FALL offsets).
+    const badSteps: Array<{ move: string, kind: 'DESCEND' | 'FALL', dest: [number, number, number] }> = [
+      { move: 'DESCEND_EAST', kind: 'FALL', dest: [0, 60, 0] }, // FALL must keep the horizontal offset
+      { move: 'DESCEND_EAST', kind: 'FALL', dest: [1, 64, 0] }, // FALL must descend
+      { move: 'DESCEND_EAST', kind: 'DESCEND', dest: [1, 62, 0] }, // DESCEND is exactly one block down
+      { move: 'DESCEND_EAST', kind: 'DESCEND', dest: [1, 63, 1] } // DESCEND must keep the z offset
+    ]
+    for (const bad of badSteps) {
+      expect(() => new RemotePath(
+        [[0, 64, 0], bad.dest],
+        [{ move: bad.move, kind: bad.kind, src: [0, 64, 0], dest: bad.dest, cost: 5, calculatedWhileLoaded: false }],
+        new GoalBlock(bad.dest[0], bad.dest[1], bad.dest[2]), 5, context
+      )).toThrow(/does not match/)
+    }
 
     const parkour = new RemotePath(
       [[0, 64, 0], [3, 64, 0]],

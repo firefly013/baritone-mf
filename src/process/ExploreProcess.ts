@@ -75,6 +75,34 @@ class BaritoneChunkCache implements IChunkFilter {
   }
 }
 
+const GSON_INT_MIN = -2147483648
+const GSON_INT_MAX = 2147483647
+
+/** Gson-style int field read for MyChunkPos#x / #z (reflective primitive int adapter). */
+function gsonIntField (value: unknown, field: string): number {
+  if (value === undefined || value === null) {
+    return 0
+  }
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < GSON_INT_MIN || value > GSON_INT_MAX) {
+      throw new SyntaxError(`Invalid JSON syntax: expected an int for ${field} but was ${String(value)}`)
+    }
+    return value === 0 ? 0 : value
+  }
+  if (typeof value === 'string' && /^[+-]?\d+$/.test(value)) {
+    const parsed = Number(value)
+    if (parsed < GSON_INT_MIN || parsed > GSON_INT_MAX) {
+      throw new SyntaxError(`Invalid JSON syntax: expected an int for ${field} but was "${value}"`)
+    }
+    return parsed === 0 ? 0 : parsed
+  }
+  if (typeof value === 'boolean') {
+    // Gson's lenient JsonReader coerces true/false to 1/0 for int fields.
+    return value ? 1 : 0
+  }
+  throw new SyntaxError(`Invalid JSON syntax: expected an int for ${field}`)
+}
+
 class JsonChunkFilter implements IChunkFilter {
   // if true, the list is interpreted as a list of chunks that are NOT explored, if false, the list is interpreted as a list of chunks that ARE explored
   private readonly invert: boolean
@@ -102,15 +130,10 @@ class JsonChunkFilter implements IChunkFilter {
         throw new SyntaxError('Invalid JSON syntax: expected {"x": <int>, "z": <int>} entries')
       }
       const record = entry as Record<string, unknown>
-      const x = record.x
-      const z = record.z
-      if (
-        typeof x !== 'number' || !Number.isFinite(x) ||
-        typeof z !== 'number' || !Number.isFinite(z)
-      ) {
-        throw new SyntaxError('Invalid JSON syntax: expected numeric x and z on each position')
-      }
-      positions.push(new MyChunkPos(Math.trunc(x), Math.trunc(z)))
+      // Upstream parses the file with Gson into MyChunkPos[] whose x/z are primitive ints:
+      // missing or null fields keep their Java default 0, an int literal in a quoted string is
+      // coerced (lenient Gson), and non-integer / out-of-int-range values throw JsonSyntaxException.
+      positions.push(new MyChunkPos(gsonIntField(record.x, 'x'), gsonIntField(record.z, 'z')))
     }
     logDirect('Loaded ' + positions.length + ' positions')
     this.positions = positions

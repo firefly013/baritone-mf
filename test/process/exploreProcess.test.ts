@@ -247,14 +247,45 @@ describe('ExploreProcess', () => {
     expect(centers).toContainEqual([-8, -24])
   })
 
+  it('matches Gson: absent or null int fields default to 0 and quoted ints are coerced', () => {
+    const settings = new Settings()
+    settings.exploreChunkSetMinimumSize.value = 1
+    const cachedWorld = new FakeCachedWorld()
+    cachedWorld.markRegionLoadedForChunk(0, 0)
+    cachedWorld.markRegionLoadedForChunk(0, 1)
+    const { process, logs } = setup({ settings, cachedWorld })
+    // {"x":1} leaves z at Java's int default 0 -> chunk (1, 0) -> block center (24, 8)
+    process.applyJsonFilter(jsonFile('[{"x":1}]'), true)
+    expect(logs.direct).toContain('Loaded 1 positions')
+    process.explore(0, 0)
+    expect(goalCenters(process.onTick(false, true)!.goal as GoalComposite)).toContainEqual([24, 8])
+
+    const nullZ = setup({ settings, cachedWorld })
+    nullZ.process.applyJsonFilter(jsonFile('[{"z":1,"x":null}]'), true)
+    nullZ.process.explore(0, 0)
+    expect(goalCenters(nullZ.process.onTick(false, true)!.goal as GoalComposite)).toContainEqual([8, 24])
+
+    const quoted = setup({ settings, cachedWorld })
+    quoted.process.applyJsonFilter(jsonFile('[{"x":"2","z":"0"}]'), true)
+    quoted.process.explore(0, 0)
+    expect(goalCenters(quoted.process.onTick(false, true)!.goal as GoalComposite)).toContainEqual([40, 8])
+  })
+
   it('rejects missing files and invalid JSON', () => {
     const { process } = setup()
     const badJson = jsonFile('{not json')
     expect(() => process.applyJsonFilter(badJson, false)).toThrow(SyntaxError)
     const badShape = jsonFile('{"x":0,"z":0}')
     expect(() => process.applyJsonFilter(badShape, false)).toThrow(SyntaxError)
-    const badEntry = jsonFile('[{"x":0}]')
-    expect(() => process.applyJsonFilter(badEntry, false)).toThrow(SyntaxError)
+    // Gson rejects floats, out-of-int-range numbers and non-numeric strings for int fields.
+    const floatX = jsonFile('[{"x":1.5,"z":0}]')
+    expect(() => process.applyJsonFilter(floatX, false)).toThrow(SyntaxError)
+    const overflow = jsonFile('[{"x":2147483648,"z":0}]')
+    expect(() => process.applyJsonFilter(overflow, false)).toThrow(SyntaxError)
+    const huge = jsonFile('[{"x":1000000000000,"z":0}]')
+    expect(() => process.applyJsonFilter(huge, false)).toThrow(SyntaxError)
+    const weird = jsonFile('[{"x":"abc","z":0}]')
+    expect(() => process.applyJsonFilter(weird, false)).toThrow(SyntaxError)
     expect(() => process.applyJsonFilter(join(tmpdir(), 'baritone-does-not-exist.json'), false)).toThrow()
   })
 

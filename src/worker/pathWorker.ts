@@ -10,6 +10,7 @@
 // scans can never be blocked behind a long synchronous A* search.
 
 import { parentPort, workerData } from 'node:worker_threads'
+import { CachedRegion } from '../cache/CachedRegion'
 import { Settings } from '../api/Settings'
 import { goalFromJSON, setGoalSettings } from '../api/pathing/goals'
 import { AStarPathFinder } from '../pathing/calc/AStarPathFinder'
@@ -213,7 +214,7 @@ export function handleSearchRequest (message: SearchRequestMessage, state: PathW
   }
 }
 
-function handleWorkerMessage (
+export function handleWorkerMessage (
   message: MainToWorkerMessage,
   state: PathWorkerState
 ): SearchResultMessage | ScanResultMessage | ScanErrorMessage | null {
@@ -236,6 +237,22 @@ function handleWorkerMessage (
     case 'cacheRegionEvict':
       state.cachedWorld.evictRegion(message.regionX, message.regionZ)
       return null
+    case 'cacheRegionLoad': {
+      if (state.cachedWorld.getRegion(message.regionX, message.regionZ) !== null) {
+        return null
+      }
+      const region = new CachedRegion(
+        message.regionX,
+        message.regionZ,
+        state.cachedWorld.getDimension(),
+        state.settings
+      )
+      region.load(message.cacheDirectory)
+      for (const chunk of region.allChunks()) {
+        state.cachedWorld.putCachedChunk(chunk)
+      }
+      return null
+    }
     case 'search':
       return handleSearchRequest(message, state)
     case 'scan':

@@ -67,12 +67,14 @@ function assertNoUnhandled (session: BaritoneSession, mark: SessionMark, label: 
 
 function assertNoCalcFailed (session: BaritoneSession, mark: SessionMark, label: string): void {
   const events = session.events.slice(mark.events)
-  const failed = events.filter(event => event === PathEvent.CALC_FAILED)
+  const failed = events.filter(
+    event => event === PathEvent.CALC_FAILED || event === PathEvent.NEXT_CALC_FAILED
+  )
   if (failed.length > 0) {
     const pb = session.baritone.getPathingBehavior()
     const command = session.baritone.getPathingControlManager().mostRecentCommand()
     throw new Error(
-      `${label}: CALC_FAILED emitted ${failed.length} time(s); events=[${events.join(', ')}] ` +
+      `${label}: CALC_FAILED/NEXT_CALC_FAILED emitted ${failed.length} time(s); events=[${events.join(', ')}] ` +
       `pathGoal=${String(pb.getGoal())} ` +
       `command=${command === null ? 'null' : `${command.commandType} ${String(command.goal)}`} ` +
       `logs=[${messagesSince(session, mark).slice(-12).join(' | ')}]`

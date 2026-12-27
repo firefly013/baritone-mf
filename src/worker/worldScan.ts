@@ -163,7 +163,10 @@ export function handleScanRequest (
       type: 'scanResult',
       id: message.id,
       locations: locations.map(toBlockCoord),
-      dropped: dropped.map(toBlockCoord)
+      dropped: dropped.map(toBlockCoord),
+      ...(ephemeralRegions.length === 0
+        ? {}
+        : { preloadedRegions: ephemeralRegions.map(([regionX, regionZ]) => [regionX, regionZ] as [number, number]) })
     }
   } catch (error) {
     return {

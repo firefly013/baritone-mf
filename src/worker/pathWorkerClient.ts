@@ -165,6 +165,7 @@ export class PathWorkerClient {
   private readonly pendingScans = new Map<number, {
     resolve: (outcome: PathScanOutcome) => void
     reject: (error: Error) => void
+    cacheDirectory?: string
   }>()
   /** Replay state for the lazily created scan worker (kept in sync with world updates). */
   private readonly replayChunks = new Map<string, ReplayChunk>()
@@ -250,6 +251,19 @@ export class PathWorkerClient {
     if (message.type === 'scanError') {
       entry.reject(new Error(message.error))
       return
+    }
+    if (message.preloadedRegions !== undefined && message.preloadedRegions.length > 0 &&
+      entry.cacheDirectory !== undefined && !this.terminated) {
+      // Mirror the regions the scan worker read from disk into the path worker's cache mirror.
+      const pathWorker = this.ensureWorker()
+      for (const [regionX, regionZ] of message.preloadedRegions) {
+        pathWorker.postMessage({
+          type: 'cacheRegionLoad',
+          regionX,
+          regionZ,
+          cacheDirectory: entry.cacheDirectory
+        })
+      }
     }
     entry.resolve({
       locations: message.locations.map(([x, y, z]) => new BlockPos(x, y, z)),
@@ -529,7 +543,11 @@ export class PathWorkerClient {
         : { breakCostMultiplier: request.breakCostMultiplier })
     }
     return await new Promise<PathScanOutcome>((resolve, reject) => {
-      this.pendingScans.set(id, { resolve, reject })
+      this.pendingScans.set(id, {
+        resolve,
+        reject,
+        ...(request.cacheDirectory === undefined ? {} : { cacheDirectory: request.cacheDirectory })
+      })
       try {
         worker.postMessage(message)
       } catch (err) {
