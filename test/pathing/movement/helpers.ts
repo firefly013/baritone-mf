@@ -294,6 +294,7 @@ export function fakeWorldData (opts: { dimension?: DimensionInfo } = {}): IWorld
 }
 
 export class TestController implements IPlayerController {
+  setDestroyDelay (_delay: number): void {}
   reach = 4.5
   syncHeldItem (): void {}
   hasBrokenBlock (): boolean { return false }
