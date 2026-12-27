@@ -50,28 +50,27 @@ export function captureChunk (bot: Bot, chunkX: number, chunkZ: number): ChunkSn
 }
 
 export class MineflayerLoadedChunkSource implements LoadedChunkSource {
-  readonly minY: number
-  readonly height: number
   private readonly bot: Bot
-  private prevKey = ''
-  private prevColumn: ColumnLike | null = null
 
   constructor (bot: Bot) {
     this.bot = bot
-    const game = bot.game as unknown as { minY?: number; height?: number }
-    this.minY = game.minY ?? -64
-    this.height = game.height ?? 384
+  }
+
+  /** Dynamic so dimension changes (bot.game updated by mineflayer) apply without recreating the view. */
+  get minY (): number {
+    const game = this.bot.game as unknown as { minY?: number } | undefined
+    return game?.minY ?? -64
+  }
+
+  get height (): number {
+    const game = this.bot.game as unknown as { height?: number } | undefined
+    return game?.height ?? 384
   }
 
   private column (chunkX: number, chunkZ: number): ColumnLike | null {
-    const key = `${chunkX},${chunkZ}`
-    if (key === this.prevKey) {
-      return this.prevColumn
-    }
-    const column = getColumnSource(this.bot).getColumn(chunkX, chunkZ) ?? null
-    this.prevKey = key
-    this.prevColumn = column
-    return column
+    // Always read the live column: the previous column object becomes stale after a chunk
+    // reload/dimension change (and prismarine-world deletes columns on unload).
+    return getColumnSource(this.bot).getColumn(chunkX, chunkZ) ?? null
   }
 
   hasChunk (chunkX: number, chunkZ: number): boolean {
@@ -79,7 +78,9 @@ export class MineflayerLoadedChunkSource implements LoadedChunkSource {
   }
 
   getState (x: number, y: number, z: number): BlockState | null {
-    if (y < this.minY || y >= this.minY + this.height) return null
+    const minY = this.minY
+    const height = this.height
+    if (y < minY || y >= minY + height) return null
     const column = this.column(x >> 4, z >> 4)
     if (column === null) return null
     return BlockState.fromStateId(column.getBlockStateId(new Vec3(x, y, z)))

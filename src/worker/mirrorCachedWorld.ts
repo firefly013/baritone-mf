@@ -51,6 +51,17 @@ export class MirrorCachedRegion implements ICachedRegion {
     return this.chunks.has(`${chunkX},${chunkZ}`)
   }
 
+  getLocationsOf (block: string): BlockPos[] {
+    const res: BlockPos[] = []
+    for (const chunk of this.chunks.values()) {
+      const locs = chunk.getAbsoluteBlocks(block)
+      if (locs !== null) {
+        res.push(...locs)
+      }
+    }
+    return res
+  }
+
   getX (): number {
     return this.x
   }
@@ -94,8 +105,36 @@ export class MirrorCachedWorld implements ICachedWorld {
     throw new Error('MirrorCachedWorld is read-only')
   }
 
-  getLocationsOf (): BlockPos[] {
-    return []
+  getLocationsOf (
+    block: string,
+    maximum: number,
+    centerX: number,
+    centerZ: number,
+    maxRegionDistanceSq: number
+  ): BlockPos[] {
+    const res: BlockPos[] = []
+    const centerRegionX = centerX >> 9
+    const centerRegionZ = centerZ >> 9
+    let searchRadius = 0
+    while (searchRadius <= maxRegionDistanceSq) {
+      for (let xoff = -searchRadius; xoff <= searchRadius; xoff++) {
+        for (let zoff = -searchRadius; zoff <= searchRadius; zoff++) {
+          const distance = xoff * xoff + zoff * zoff
+          if (distance !== searchRadius) {
+            continue
+          }
+          const region = this.regions.get(`${xoff + centerRegionX},${zoff + centerRegionZ}`)
+          if (region !== undefined) {
+            res.push(...region.getLocationsOf(block))
+          }
+        }
+      }
+      if (res.length >= maximum) {
+        return res
+      }
+      searchRadius++
+    }
+    return res
   }
 
   reloadAllFromDisk (): void {}

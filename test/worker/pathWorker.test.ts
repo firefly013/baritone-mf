@@ -39,6 +39,8 @@ describe('handleSearchRequest', () => {
       expect(step.dest).toEqual(result.positions![i + 1])
       expect(Number.isFinite(step.cost)).toBe(true)
       expect(step.cost).toBeGreaterThan(0)
+      expect(step.kind).toBe('TRAVERSE')
+      expect(step.calculatedWhileLoaded).toBe(true)
     }
   })
 
@@ -231,4 +233,99 @@ describe('handleSearchRequest', () => {
     expect(result.status).toBe('success')
     expect(result.positions?.at(-1)).toEqual([3, 64, 0])
   })
+
+  it('reports the concrete movement kind for dynamic moves from the worker snapshot', () => {
+    const stepDown = (x: number, y: number, _z: number): number | null => {
+      if (y === FLOOR_Y && x <= 0) return STONE_ID
+      if (y === FLOOR_Y - 1 && x >= 1) return STONE_ID
+      return null
+    }
+    const state = makeWorkerState([[0, 0]], stepDown)
+    const result = handleSearchRequest(makeSearchMessage(1, [0, 64, 0], new GoalBlock(2, 63, 0)), state)
+    expect(result.status).toBe('success')
+    const descend = result.steps!.find(step => step.move.startsWith('DESCEND_'))
+    expect(descend).toBeDefined()
+    expect(['DESCEND', 'FALL']).toContain(descend!.kind)
+    expect(descend!.src).toEqual([0, 64, 0])
+    expect(descend!.dest[1]).toBeLessThan(64)
+  })
+
+  it('applies spawner avoidance inputs to the worker Favoring', () => {
+    const settings = new Settings()
+    settings.avoidance.value = true
+    settings.mobSpawnerAvoidanceCoefficient.value = 10
+    settings.mobSpawnerAvoidanceRadius.value = 2
+    settings.mobAvoidanceCoefficient.value = 1.0
+    const context = makeContextSnapshot(settings)
+    const state = makeWorkerState(ROOM_CHUNKS)
+    const baseline = handleSearchRequest(
+      makeSearchMessage(1, [0, 64, 0], new GoalBlock(6, 64, 0), { context }),
+      state
+    )
+    const avoided = handleSearchRequest(
+      makeSearchMessage(2, [0, 64, 0], new GoalBlock(6, 64, 0), {
+        context,
+        avoidance: { spawners: [[3, 64, 0]], entities: [] }
+      }),
+      state
+    )
+    expect(baseline.status).toBe('success')
+    expect(avoided.status).toBe('success')
+    const cost = (result: ReturnType<typeof handleSearchRequest>): number =>
+      result.steps!.reduce((sum, step) => sum + step.cost, 0)
+    const rerouted = avoided.positions!.some(([, , z]) => z !== 0)
+    expect(cost(avoided) > cost(baseline) || rerouted).toBe(true)
+    expect(avoided.positions!.at(-1)).toEqual([6, 64, 0])
+  })
+
+  it('applies entity avoidance inputs and filters endermen via creepy metadata', () => {
+    const settings = new Settings()
+    settings.avoidance.value = true
+    settings.mobSpawnerAvoidanceCoefficient.value = 1.0
+    settings.mobAvoidanceCoefficient.value = 10
+    settings.mobAvoidanceRadius.value = 2
+    const context = makeContextSnapshot(settings)
+    const state = makeWorkerState(ROOM_CHUNKS)
+    const cost = (result: ReturnType<typeof handleSearchRequest>): number =>
+      result.steps!.reduce((sum, step) => sum + step.cost, 0)
+    const baseline = handleSearchRequest(
+      makeSearchMessage(1, [0, 64, 0], new GoalBlock(6, 64, 0), { context }),
+      state
+    )
+    const zombie = {
+      name: 'zombie',
+      type: 'minecraft:zombie',
+      category: 'Hostile mobs',
+      mob: true,
+      living: true,
+      alive: true,
+      creepy: null,
+      x: 3,
+      y: 64,
+      z: 0
+    }
+    const avoided = handleSearchRequest(
+      makeSearchMessage(2, [0, 64, 0], new GoalBlock(6, 64, 0), {
+        context,
+        avoidance: { spawners: [], entities: [zombie] }
+      }),
+      state
+    )
+    expect(avoided.status).toBe('success')
+    expect(cost(avoided) > cost(baseline) || avoided.positions!.some(([, , z]) => z !== 0)).toBe(true)
+
+    // Not-creepy enderman is excluded (same as a baseline search).
+    const calmEnderman = handleSearchRequest(
+      makeSearchMessage(3, [0, 64, 0], new GoalBlock(6, 64, 0), {
+        context,
+        avoidance: {
+          spawners: [],
+          entities: [{ ...zombie, name: 'enderman', type: 'minecraft:enderman', creepy: false }]
+        }
+      }),
+      state
+    )
+    expect(cost(calmEnderman)).toBeCloseTo(cost(baseline), 5)
+  })
+
 })

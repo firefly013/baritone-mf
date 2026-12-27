@@ -148,6 +148,10 @@ class MineflayerEntity implements EntityLike {
     return name.includes(':') ? name : `minecraft:${name}`
   }
 
+  getCategory (): string | undefined {
+    return typeof this.entity.kind === 'string' ? this.entity.kind : undefined
+  }
+
   isLiving (): boolean {
     return LIVING_ENTITY_TYPES.has(this.entity.type)
   }

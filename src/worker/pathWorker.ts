@@ -13,6 +13,14 @@ import { AStarPathFinder } from '../pathing/calc/AStarPathFinder'
 import { CalculationContext } from '../pathing/movement/CalculationContext'
 import { COST_INF } from '../api/pathing/movement/ActionCosts'
 import { Moves } from '../pathing/movement/Moves'
+import { MovementDownward } from '../pathing/movement/movements/MovementDownward'
+import { MovementPillar } from '../pathing/movement/movements/MovementPillar'
+import { MovementTraverse } from '../pathing/movement/movements/MovementTraverse'
+import { MovementAscend } from '../pathing/movement/movements/MovementAscend'
+import { MovementDescend } from '../pathing/movement/movements/MovementDescend'
+import { MovementFall } from '../pathing/movement/movements/MovementFall'
+import { MovementDiagonal } from '../pathing/movement/movements/MovementDiagonal'
+import { MovementParkour } from '../pathing/movement/movements/MovementParkour'
 import { PathCalculationResultType, type PathCalculationResult } from '../api/utils/PathCalculationResult'
 import { BetterBlockPos } from '../api/utils/BetterBlockPos'
 import { BlockPos } from '../api/utils/BlockPos'
@@ -27,6 +35,7 @@ import { isUltraWarm, type DimensionInfo } from '../cache/DimensionInfo'
 import { Favoring } from '../utils/pathing/Favoring'
 import type { IBaritone } from '../api/IBaritone'
 import type { IWorldData } from '../api/cache/IWorldData'
+import type { ICachedWorld } from '../api/cache/ICachedWorld'
 import type { Goal } from '../api/pathing/goals/Goal'
 import type { IMovement } from '../api/pathing/movement/IMovement'
 import type { EquipmentSlot, ItemLike, InventoryLike, PlayerLike, FoodDataLike, AbilitiesLike, EffectInstanceLike } from '../api/utils/PlayerLike'
@@ -37,10 +46,12 @@ import type { Direction } from '../api/utils/Direction'
 import type { BlockHitResult, HitResult } from '../api/utils/HitResult'
 import type { EntityLike } from '../api/utils/EntityLike'
 import type {
+  AvoidanceEntitySnapshot,
   BlockCoord,
   ItemLikeSnapshot,
   MainToWorkerMessage,
   PathStepDescriptor,
+  PathStepKind,
   PathWorkerInitData,
   SearchRequestMessage,
   SearchResultMessage,
@@ -258,20 +269,78 @@ class WorkerPlayerController implements IPlayerController {
   getBlockReachDistance (): number { return this.settings.blockReachDistance.value }
 }
 
+/** EntityLike view over a main-thread entity snapshot for worker-side Avoidance.create. */
+class WorkerAvoidanceEntity {
+  private readonly snapshot: AvoidanceEntitySnapshot
+  private readonly positionVec: Vec3
+
+  constructor (snapshot: AvoidanceEntitySnapshot) {
+    this.snapshot = snapshot
+    this.positionVec = new Vec3(snapshot.x, snapshot.y, snapshot.z)
+  }
+
+  get position (): Vec3 {
+    return this.positionVec
+  }
+
+  getX (): number { return this.snapshot.x }
+  getY (): number { return this.snapshot.y }
+  getZ (): number { return this.snapshot.z }
+  blockPosition (): BlockPos { return new BlockPos(this.snapshot.x, this.snapshot.y, this.snapshot.z) }
+  getName (): string { return this.snapshot.name }
+  getType (): string {
+    return this.snapshot.type ?? (this.snapshot.name.includes(':') ? this.snapshot.name : `minecraft:${this.snapshot.name}`)
+  }
+
+  getCategory (): string | undefined {
+    return this.snapshot.category ?? undefined
+  }
+
+  isMob (): boolean | undefined {
+    if (this.snapshot.mob !== null) {
+      return this.snapshot.mob
+    }
+    if (this.snapshot.category !== null) {
+      return this.snapshot.category === 'Hostile mobs' || this.snapshot.category === 'Passive mobs'
+    }
+    return undefined
+  }
+
+  isCreepy (): boolean | undefined {
+    return this.snapshot.creepy === null ? undefined : this.snapshot.creepy
+  }
+
+  isLiving (): boolean {
+    return this.snapshot.living === true
+  }
+
+  isAlive (): boolean {
+    return this.snapshot.alive
+  }
+}
+
 class WorkerPlayerContext extends IPlayerContext {
   private readonly settingsImpl: Settings
   private readonly playerImpl: WorkerPlayer
   private readonly worldImpl: WorkerWorld
   private readonly worldDataImpl: IWorldData
   private readonly controllerImpl: WorkerPlayerController
+  private readonly entitiesList: readonly EntityLike[]
 
-  constructor (settings: Settings, player: WorkerPlayer, world: WorkerWorld, worldData: IWorldData) {
+  constructor (
+    settings: Settings,
+    player: WorkerPlayer,
+    world: WorkerWorld,
+    worldData: IWorldData,
+    entities: readonly EntityLike[] = []
+  ) {
     super()
     this.settingsImpl = settings
     this.playerImpl = player
     this.worldImpl = world
     this.worldDataImpl = worldData
     this.controllerImpl = new WorkerPlayerController(settings)
+    this.entitiesList = entities
   }
 
   player (): PlayerLike { return this.playerImpl }
@@ -280,7 +349,7 @@ class WorkerPlayerContext extends IPlayerContext {
   worldData (): IWorldData { return this.worldDataImpl }
   objectMouseOver (): HitResult | null { return null }
   viewerPos (): BetterBlockPos { return new BetterBlockPos(0, 0, 0) }
-  entities (): Iterable<EntityLike> { return [] }
+  entities (): Iterable<EntityLike> { return this.entitiesList }
   settings (): Settings { return this.settingsImpl }
 }
 
@@ -316,7 +385,37 @@ function toBlockCoord (pos: { x: number; y: number; z: number }): BlockCoord {
   return [pos.x, pos.y, pos.z]
 }
 
-function createCalculationContext (message: SearchRequestMessage, state: PathWorkerState): CalculationContext {
+function avoidanceWorldData (
+  state: PathWorkerState,
+  dimension: DimensionInfo,
+  spawners: readonly BlockCoord[]
+): IWorldData & { dimension: DimensionInfo } {
+  const base = mirrorWorldData(state.cachedWorld)
+  const baseCache = base.getCachedWorld()
+  const cached: ICachedWorld = {
+    getRegion: (regionX, regionZ) => baseCache.getRegion(regionX, regionZ),
+    queueForPacking: () => { throw new Error('MirrorCachedWorld is read-only') },
+    isCached: (blockX, blockZ) => baseCache.isCached(blockX, blockZ),
+    // The main thread already queried spawners around the real player feet with upstream args;
+    // return exactly those (ignoring the worker player's placeholder position).
+    getLocationsOf: (block, maximum, centerX, centerZ, maxRegionDistanceSq) =>
+      block === 'spawner'
+        ? spawners.map(([x, y, z]) => new BlockPos(x, y, z))
+        : baseCache.getLocationsOf(block, maximum, centerX, centerZ, maxRegionDistanceSq),
+    reloadAllFromDisk: () => {},
+    save: () => {}
+  }
+  return {
+    getCachedWorld: () => cached,
+    getWaypoints: () => base.getWaypoints(),
+    dimension
+  }
+}
+
+function createCalculationContext (
+  message: SearchRequestMessage,
+  state: PathWorkerState
+): { context: CalculationContext, playerContext: WorkerPlayerContext } {
   const snapshot = message.context
   const border = snapshot.worldBorder
   const worldBorder: WorldBorderLike = {
@@ -326,12 +425,11 @@ function createCalculationContext (message: SearchRequestMessage, state: PathWor
     getMaxZ: () => border.maxZ
   }
   const world = new WorkerWorld(state.mirror, worldBorder, message.dimension)
-  const worldData: IWorldData & { dimension: DimensionInfo } = {
-    ...mirrorWorldData(state.cachedWorld),
-    dimension: message.dimension
-  }
+  const entities: EntityLike[] = (message.avoidance?.entities ?? [])
+    .map(entity => new WorkerAvoidanceEntity(entity) as unknown as EntityLike)
+  const worldData = avoidanceWorldData(state, message.dimension, message.avoidance?.spawners ?? [])
   const player = new WorkerPlayer(snapshot.player)
-  const playerContext = new WorkerPlayerContext(state.settings, player, world, worldData)
+  const playerContext = new WorkerPlayerContext(state.settings, player, world, worldData, entities)
   const baritone = {
     settings: () => state.settings,
     getPlayerContext: () => playerContext,
@@ -354,18 +452,32 @@ function createCalculationContext (message: SearchRequestMessage, state: PathWor
     context.breakCostMultiplierAt = () => COST_INF
     context.placeBucketCost = () => COST_INF
   }
-  return context
+  return { context, playerContext }
+}
+
+function movementStepKind (movement: IMovement): PathStepKind {
+  if (movement instanceof MovementDownward) return 'DOWNWARD'
+  if (movement instanceof MovementPillar) return 'PILLAR'
+  if (movement instanceof MovementTraverse) return 'TRAVERSE'
+  if (movement instanceof MovementAscend) return 'ASCEND'
+  if (movement instanceof MovementDescend) return 'DESCEND'
+  if (movement instanceof MovementFall) return 'FALL'
+  if (movement instanceof MovementDiagonal) return 'DIAGONAL'
+  if (movement instanceof MovementParkour) return 'PARKOUR'
+  throw new Error(`Unsupported movement class ${(movement as object).constructor?.name ?? 'unknown'}`)
 }
 
 function describePathSteps (movements: readonly IMovement[], context: CalculationContext): PathStepDescriptor[] {
   return movements.map(movement => {
     const src = movement.getSrc()
     const dest = movement.getDest()
-    let moveName: string | null = null
-    for (const moves of Moves.values()) {
-      if (moves.apply0(context, src).getDest().equals(dest)) {
-        moveName = moves.name
-        break
+    let moveName = (movement as { movesName?: string | null }).movesName ?? null
+    if (moveName === null) {
+      for (const moves of Moves.values()) {
+        if (moves.apply0(context, src).getDest().equals(dest)) {
+          moveName = moves.name
+          break
+        }
       }
     }
     if (moveName === null) {
@@ -373,9 +485,11 @@ function describePathSteps (movements: readonly IMovement[], context: Calculatio
     }
     return {
       move: moveName,
+      kind: movementStepKind(movement),
       src: toBlockCoord(src),
       dest: toBlockCoord(dest),
-      cost: movement.getCost()
+      cost: movement.getCost(),
+      calculatedWhileLoaded: movement.calculatedWhileLoaded()
     }
   })
 }
@@ -429,7 +543,7 @@ export function handleSearchRequest (message: SearchRequestMessage, state: PathW
     applySettingsSnapshot(state.settings, message.context.settings)
     setGoalSettings(state.settings)
     const goal = goalFromJSON(message.goal)
-    const context = createCalculationContext(message, state)
+    const { context, playerContext } = createCalculationContext(message, state)
 
     const [startX, startY, startZ] = message.start
     const start = new BetterBlockPos(startX, startY, startZ)
@@ -442,7 +556,7 @@ export function handleSearchRequest (message: SearchRequestMessage, state: PathW
           message.previousPath.map(([x, y, z]) => new BetterBlockPos(x, y, z)),
           goal
         )
-    const favoring = new Favoring(previousPath, context)
+    const favoring = new Favoring(playerContext, previousPath, context, state.settings)
     const finder = new AStarPathFinder(realStart, startX, startY, startZ, goal, favoring, context)
     if (message.cancelBuffer !== undefined) {
       finder.cancelFlag = new Int32Array(message.cancelBuffer)

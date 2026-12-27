@@ -147,7 +147,8 @@ export class InputOverrideHandler extends AbstractGameEventListener implements I
     }
   }
 
-  private releaseOwnedControls (): void {
+  /** Releases controlState keys owned by this handler (shutdown / non-control ticks). */
+  releaseOwnedControls (): void {
     for (const control of [...this.ownedControls]) {
       this.setControlState(control, false)
     }

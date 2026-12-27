@@ -107,6 +107,12 @@ export class Moves {
   }
 
   apply0 (context: CalculationContext, src: BetterBlockPos): Movement {
+    const move = this.apply0Raw(context, src)
+    move.movesName = this.name
+    return move
+  }
+
+  private apply0Raw (context: CalculationContext, src: BetterBlockPos): Movement {
     const baritone = context.getBaritone()
     switch (this) {
       case Moves.DOWNWARD:

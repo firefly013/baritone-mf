@@ -88,6 +88,20 @@ export class CachedRegion implements ICachedRegion {
     return res
   }
 
+  /** All chunks currently held in this region (used to notify the worker mirror on load). */
+  allChunks (): CachedChunk[] {
+    const res: CachedChunk[] = []
+    for (let x = 0; x < 32; x++) {
+      for (let z = 0; z < 32; z++) {
+        const chunk = this.chunks[x]![z]
+        if (chunk !== null && chunk !== undefined) {
+          res.push(chunk)
+        }
+      }
+    }
+    return res
+  }
+
   /**
    * Returns the chunk at the given absolute chunk coordinates, or null if it
    * is not cached or belongs to a different region.

@@ -26,7 +26,8 @@ export interface InitWorldOptions {
  * @since 8/4/2018
  */
 export class WorldProvider implements IWorldProvider {
-  private static readonly worldCache = new Map<string, WorldData>()
+  /** Per-provider cache (each bot owns its WorldProvider, so Settings/positionProvider do not leak across bots). */
+  private readonly worldCache = new Map<string, WorldData>()
 
   private readonly settings: Settings | undefined
   private currentWorld: WorldData | null = null
@@ -65,10 +66,10 @@ export class WorldProvider implements IWorldProvider {
     } catch {
       // upstream ignores directory creation failure; the cache/waypoint constructors retry their own dirs
     }
-    let world = WorldProvider.worldCache.get(worldDataDir)
+    let world = this.worldCache.get(worldDataDir)
     if (world === undefined) {
       world = new WorldData(worldDataDir, dimension, this.settings)
-      WorldProvider.worldCache.set(worldDataDir, world)
+      this.worldCache.set(worldDataDir, world)
     }
     this.currentWorld = world
   }

@@ -73,6 +73,9 @@ export abstract class Movement implements IMovement {
 
   private calculatedWhileLoadedFlag: boolean | null = null
 
+  /** The Moves enum entry name that created this movement (set by Moves#apply0). */
+  movesName: string | null = null
+
   protected constructor (
     baritone: IBaritone,
     src: BetterBlockPos,
@@ -392,6 +395,11 @@ export abstract class Movement implements IMovement {
 
   checkLoadedChunk (context: CalculationContext): void {
     this.calculatedWhileLoadedFlag = context.bsi.worldContainsLoadedChunk(this.dest.x, this.dest.z)
+  }
+
+  /** Worker-path reconstruction: sets the flag captured by Path#postProcess on the worker snapshot. */
+  setCalculatedWhileLoaded (loaded: boolean): void {
+    this.calculatedWhileLoadedFlag = loaded
   }
 
   calculatedWhileLoaded (): boolean {

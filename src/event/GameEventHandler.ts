@@ -86,11 +86,16 @@ export class GameEventHandler implements IEventBus {
 
     // Whenever the server sends us to another dimension, chunks are unloaded
     // technically after the new world has been loaded, so we perform a check
-    // to make sure the chunk being unloaded is already loaded.
+    // to make sure the chunk being unloaded is already loaded. In the mineflayer
+    // adapter prismarine-world deletes the column before emitting chunkColumnUnload, so the
+    // adapter hands us the last tracked snapshot instead of a live column.
     const isPreUnload =
       state === EventState.PRE &&
       type === ChunkEvent.Type.UNLOAD &&
-      world.getChunkSource().getChunk(event.getX(), event.getZ(), null, false) !== null
+      (
+        (chunkSnapshot !== undefined && chunkSnapshot !== null) ||
+        world.getChunkSource().getChunk(event.getX(), event.getZ(), null, false) !== null
+      )
 
     if (event.isPostPopulate() || isPreUnload) {
       this.baritone.getWorldProvider().ifWorldLoaded((worldData) => {

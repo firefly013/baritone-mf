@@ -6,8 +6,9 @@
 // - The main-thread CalculationContext (used by PathExecutor) is rebuilt in
 //   secretInternalSetGoalAndPath; each worker request snapshots settings/player/world at
 //   request time via buildCalculationContextSnapshot.
-// - Path segments returned by the worker are rebuilt into RemotePath (PathBase) with
-//   movements reconstructed by Moves.valueOf(step.move)#apply0 on the main-thread context.
+// - Path segments returned by the worker are rebuilt into RemotePath (PathBase) from the
+//   worker-authoritative step descriptors (concrete movement kind + Moves enum entry + src/dest/
+//   cost/calculatedWhileLoaded), without re-deriving movements against the live main-thread world.
 // - Java's synchronized blocks are unnecessary on the single JS thread; the same state
 //   transitions run in the Promise completion callback. Results from a search handle that is
 //   no longer this.inProgress (forceCancel cleared it, or the worker was replaced on a world
@@ -28,17 +29,27 @@ import { GoalXZ } from '../api/pathing/goals/GoalXZ'
 import { setGoalSettings, withGoalSettings } from '../api/pathing/goals/Goal'
 import type { IGoalRenderPos } from '../api/utils/interfaces/IGoalRenderPos'
 import { BetterBlockPos } from '../api/utils/BetterBlockPos'
+import { Direction } from '../api/utils/Direction'
 import { IPath } from '../api/pathing/calc/IPath'
-import type { IPathFinder } from '../api/pathing/calc/IPathFinder'
 import { PathCalculationResult, PathCalculationResultType } from '../api/utils/PathCalculationResult'
 import type { IMovement } from '../api/pathing/movement/IMovement'
 import { CalculationContext } from '../pathing/movement/CalculationContext'
+import type { Movement } from '../pathing/movement/Movement'
 import { MovementHelper } from '../pathing/movement/MovementHelper'
 import { Moves } from '../pathing/movement/Moves'
+import { MovementDownward } from '../pathing/movement/movements/MovementDownward'
+import { MovementPillar } from '../pathing/movement/movements/MovementPillar'
+import { MovementTraverse } from '../pathing/movement/movements/MovementTraverse'
+import { MovementAscend } from '../pathing/movement/movements/MovementAscend'
+import { MovementDescend } from '../pathing/movement/movements/MovementDescend'
+import { MovementFall } from '../pathing/movement/movements/MovementFall'
+import { MovementDiagonal } from '../pathing/movement/movements/MovementDiagonal'
+import { MovementParkour } from '../pathing/movement/movements/MovementParkour'
 import { PathExecutor, type InProgressSearch } from '../pathing/path/PathExecutor'
 import { PathBase } from '../utils/pathing/PathBase'
+import { PathingCommandContext } from '../utils/PathingCommandContext'
 import { VANILLA_DEFAULT_WORLD_BORDER } from '../utils/BlockStateInterface'
-import { buildCalculationContextSnapshot } from '../worker/contextSnapshot'
+import { buildAvoidanceSnapshot, buildCalculationContextSnapshot } from '../worker/contextSnapshot'
 import type {
   PathSearchHandlers,
   PathSearchRequest,
@@ -111,10 +122,138 @@ class ProgressPath extends IPath {
 }
 
 /**
+ * Reconstructs the exact Movement instance from a worker path step without consulting the
+ * main-thread world. The worker authoritatively reports the concrete movement class (`kind`),
+ * the Moves enum entry that produced the edge (`move`), src/dest, post-processed cost and
+ * calculatedWhileLoaded flag.
+ */
+function validateStepGeometry (moves: Moves, kind: PathStepDescriptor['kind'], src: BetterBlockPos, dest: BetterBlockPos, index: number): void {
+  const name = moves.name
+  const matchesKind =
+    (kind === 'DOWNWARD' && name === 'DOWNWARD') ||
+    (kind === 'PILLAR' && name === 'PILLAR') ||
+    (kind === 'TRAVERSE' && name.startsWith('TRAVERSE_')) ||
+    (kind === 'ASCEND' && name.startsWith('ASCEND_')) ||
+    ((kind === 'DESCEND' || kind === 'FALL') && name.startsWith('DESCEND_')) ||
+    (kind === 'DIAGONAL' && name.startsWith('DIAGONAL_')) ||
+    (kind === 'PARKOUR' && name.startsWith('PARKOUR_'))
+  if (!matchesKind) {
+    throw new Error(`Remote path step ${index}: kind ${kind} does not match move ${name}`)
+  }
+  switch (kind) {
+    case 'DOWNWARD':
+    case 'PILLAR':
+    case 'TRAVERSE':
+    case 'ASCEND':
+      if (dest.x !== src.x + moves.xOffset || dest.y !== src.y + moves.yOffset || dest.z !== src.z + moves.zOffset) {
+        throw new Error(`Remote path step ${index}: ${name} ${src.toString()} -> ${dest.toString()} does not match the move offset`)
+      }
+      break
+    case 'DIAGONAL':
+      if (dest.x !== src.x + moves.xOffset || dest.z !== src.z + moves.zOffset) {
+        throw new Error(`Remote path step ${index}: ${name} ${src.toString()} -> ${dest.toString()} does not match the diagonal direction`)
+      }
+      break
+    case 'PARKOUR': {
+      const dx = dest.x - src.x
+      const dz = dest.z - src.z
+      if (
+        Math.abs(dx) + Math.abs(dz) === 0 ||
+        (moves.xOffset !== 0 && Math.sign(dx) !== Math.sign(moves.xOffset)) ||
+        (moves.zOffset !== 0 && Math.sign(dz) !== Math.sign(moves.zOffset)) ||
+        (moves.xOffset === 0 && dx !== 0) ||
+        (moves.zOffset === 0 && dz !== 0) ||
+        (dest.y !== src.y && dest.y !== src.y + 1)
+      ) {
+        throw new Error(`Remote path step ${index}: ${name} ${src.toString()} -> ${dest.toString()} does not match the parkour direction`)
+      }
+      break
+    }
+    default:
+      break
+  }
+}
+
+function reconstructMovement (baritone: IBaritone, step: PathStepDescriptor, index: number): Movement {
+  const src = new BetterBlockPos(step.src[0], step.src[1], step.src[2])
+  const dest = new BetterBlockPos(step.dest[0], step.dest[1], step.dest[2])
+  const moves = Moves.valueOf(step.move)
+  validateStepGeometry(moves, step.kind, src, dest, index)
+  let movement: Movement
+  switch (step.kind) {
+    case 'DOWNWARD':
+      movement = new MovementDownward(baritone, src, dest)
+      break
+    case 'PILLAR':
+      movement = new MovementPillar(baritone, src, dest)
+      break
+    case 'TRAVERSE':
+      movement = new MovementTraverse(baritone, src, dest)
+      break
+    case 'ASCEND':
+      movement = new MovementAscend(baritone, src, dest)
+      break
+    case 'DESCEND':
+      movement = new MovementDescend(baritone, src, dest)
+      break
+    case 'FALL':
+      movement = new MovementFall(baritone, src, dest)
+      break
+    case 'DIAGONAL': {
+      let dir1: Direction
+      let dir2: Direction
+      switch (moves) {
+        case Moves.DIAGONAL_NORTHEAST:
+          dir1 = Direction.NORTH; dir2 = Direction.EAST; break
+        case Moves.DIAGONAL_NORTHWEST:
+          dir1 = Direction.NORTH; dir2 = Direction.WEST; break
+        case Moves.DIAGONAL_SOUTHEAST:
+          dir1 = Direction.SOUTH; dir2 = Direction.EAST; break
+        case Moves.DIAGONAL_SOUTHWEST:
+          dir1 = Direction.SOUTH; dir2 = Direction.WEST; break
+        default:
+          throw new Error(`Remote path step ${index}: move ${step.move} is not diagonal`)
+      }
+      movement = new MovementDiagonal(baritone, src, dir1, dir2, dest.y - src.y)
+      break
+    }
+    case 'PARKOUR': {
+      let direction: Direction
+      switch (moves) {
+        case Moves.PARKOUR_NORTH:
+          direction = Direction.NORTH; break
+        case Moves.PARKOUR_SOUTH:
+          direction = Direction.SOUTH; break
+        case Moves.PARKOUR_EAST:
+          direction = Direction.EAST; break
+        case Moves.PARKOUR_WEST:
+          direction = Direction.WEST; break
+        default:
+          throw new Error(`Remote path step ${index}: move ${step.move} is not parkour`)
+      }
+      const dist = Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z)
+      movement = MovementParkour.recreate(baritone, src, dist, direction, dest.y > src.y)
+      break
+    }
+    default:
+      throw new Error(`Remote path step ${index}: unknown movement kind ${String((step as { kind?: unknown }).kind)}`)
+  }
+  if (!movement.getSrc().equals(src) || !movement.getDest().equals(dest)) {
+    throw new Error(
+      `Remote path step ${index} (${step.kind}/${step.move}) built ${movement.getSrc().toString()} -> ` +
+      `${movement.getDest().toString()} instead of ${src.toString()} -> ${dest.toString()}`
+    )
+  }
+  movement.override(step.cost)
+  movement.setCalculatedWhileLoaded(step.calculatedWhileLoaded)
+  movement.movesName = step.move
+  return movement
+}
+
+/**
  * A path segment built from a successful worker result: positions plus movement descriptors
- * (move enum name, src, dest, cost). Movements are reconstructed with Moves.valueOf(move)
- * #apply0(mainContext, src), their destination verified, and their cost overridden to the
- * worker's post-processed cost.
+ * (worker-authoritative move kind/enum/src/dest/cost/calculatedWhileLoaded). Movements are
+ * reconstructed directly from those descriptors without re-deriving them against the live world.
  */
 export class RemotePath extends PathBase {
   private readonly start: BetterBlockPos
@@ -145,18 +284,9 @@ export class RemotePath extends PathBase {
     if (steps.length !== this.path.length - 1) {
       throw new Error(`Remote path step count ${steps.length} does not match positions ${this.path.length}`)
     }
+    const baritone = context.getBaritone()
     for (let i = 0; i < steps.length; i++) {
-      const step = steps[i]!
-      const src = new BetterBlockPos(step.src[0], step.src[1], step.src[2])
-      const dest = new BetterBlockPos(step.dest[0], step.dest[1], step.dest[2])
-      const move = Moves.valueOf(step.move).apply0(context, src)
-      if (!move.getDest().equals(dest)) {
-        throw new Error(`Remote path step ${i} (${step.move}) ended at ${move.getDest().toString()} instead of ${dest.toString()}`)
-      }
-      move.override(step.cost)
-      // Mirrors Path#postProcess: PathExecutor checks calculatedWhileLoaded() on each movement.
-      move.checkLoadedChunk(context)
-      this.movementsList.push(move)
+      this.movementsList.push(reconstructMovement(baritone, steps[i]!, i))
     }
     this.sanityCheck()
   }
@@ -492,7 +622,11 @@ export class PathingBehavior extends Behavior implements IPathingBehavior, Pathi
 
   secretInternalSetGoalAndPath (command: PathingCommand): boolean {
     this.secretInternalSetGoal(command.goal)
-    this.context = new CalculationContext(this.baritone, false)
+    if (command instanceof PathingCommandContext) {
+      this.context = command.desiredCalcContext
+    } else {
+      this.context = new CalculationContext(this.baritone, true)
+    }
     if (this.goal === null) {
       return false
     }
@@ -743,7 +877,8 @@ export class PathingBehavior extends Behavior implements IPathingBehavior, Pathi
       minZ: worldBorder.getMinZ(),
       maxZ: worldBorder.getMaxZ()
     }
-    const snapshot = buildCalculationContextSnapshot(this.baritone, borderSnapshot)
+    const snapshot = buildCalculationContextSnapshot(this.baritone, borderSnapshot, context)
+    const avoidance = buildAvoidanceSnapshot(this.baritone)
 
     const worker = this.resolveWorker()
     const search = new WorkerSearch(worker, transformed, new BetterBlockPos(start))
@@ -754,7 +889,8 @@ export class PathingBehavior extends Behavior implements IPathingBehavior, Pathi
       context: snapshot,
       previousPath,
       primaryTimeoutMS: primaryTimeout,
-      failureTimeoutMS: failureTimeout
+      failureTimeoutMS: failureTimeout,
+      avoidance
     }
 
     this.inProgress = search
@@ -856,8 +992,8 @@ export class PathingBehavior extends Behavior implements IPathingBehavior, Pathi
           } else {
             this.baritone.logDebug('Warning: discarding orphan path segment with incorrect start')
           }
-        } else if (resultType !== PathCalculationResultType.CANCELLATION) {
-          // don't dispatch CALC_FAILED on cancellation
+        } else if (resultType !== PathCalculationResultType.CANCELLATION && resultType !== PathCalculationResultType.EXCEPTION) {
+          // don't dispatch CALC_FAILED on cancellation or exception (upstream PathingBehavior.java)
           this.queuePathEvent(PathEvent.CALC_FAILED)
         }
       } else {

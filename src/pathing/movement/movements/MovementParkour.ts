@@ -40,6 +40,14 @@ export class MovementParkour extends Movement {
     this.ascend = ascend
   }
 
+  /**
+   * Reconstructs the exact parkour movement from a worker path step (no world access).
+   * dist/ascend come from the worker-authoritative src/dest; direction from the Moves entry.
+   */
+  static recreate (baritone: IBaritone, src: BetterBlockPos, dist: number, direction: Direction, ascend: boolean): MovementParkour {
+    return new MovementParkour(baritone, src, dist, direction, ascend)
+  }
+
   static cost (context: CalculationContext, src: BetterBlockPos, direction: Direction): MovementParkour
   static cost (context: CalculationContext, x: number, y: number, z: number, dir: Direction, res: MutableMoveResult): void
   static cost (

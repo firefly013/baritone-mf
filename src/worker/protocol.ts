@@ -55,6 +55,36 @@ export interface CalculationContextSnapshot {
   forbidBlockChanges?: boolean
 }
 
+/** Entity snapshot used by worker-side Avoidance.create (mirrors the main-thread entity filters). */
+export interface AvoidanceEntitySnapshot {
+  name: string
+  /** Namespaced entity type (EntityLike.getType), when the adapter exposes it. */
+  type: string | null
+  /** Adapter category/kind (mineflayer entity.kind), when available. */
+  category: string | null
+  /** Adapter Mob classification (EntityLike.isMob); null means unknown (fall back to registry name). */
+  mob: boolean | null
+  /** EntityLike.isLiving result, when exposed. */
+  living: boolean | null
+  alive: boolean
+  /** EnderMan#isCreepy result; null means metadata unknown. */
+  creepy: boolean | null
+  x: number
+  y: number
+  z: number
+}
+
+/**
+ * Main-thread avoidance inputs captured at path request time (upstream PathingBehavior creates
+ * Favoring + Avoidance.create on the main thread before submitting the search).
+ */
+export interface AvoidanceSnapshot {
+  /** Spawner block positions from the main cached world around the player feet. */
+  spawners: BlockCoord[]
+  /** Entity snapshots passed to worker-side Avoidance.create. */
+  entities: AvoidanceEntitySnapshot[]
+}
+
 export interface SearchRequestMessage {
   type: 'search'
   id: number
@@ -71,6 +101,8 @@ export interface SearchRequestMessage {
   primaryTimeoutMS: number
   failureTimeoutMS: number
   dimension: DimensionInfo
+  /** Avoidance inputs (spawners + entities) captured on the main thread for Favoring. */
+  avoidance?: AvoidanceSnapshot
   /**
    * Shared 4-byte cancellation flag (Int32Array[1]) created per search. The main thread
    * stores 1 to cancel; the worker polls it with Atomics.load inside the A* loop, since
@@ -126,17 +158,32 @@ export interface CacheChunkMessage {
   cacheTimestamp: number
 }
 
+/** Concrete movement class of a worker path step, so the main thread can reconstruct it without world access. */
+export type PathStepKind =
+  | 'DOWNWARD'
+  | 'PILLAR'
+  | 'TRAVERSE'
+  | 'ASCEND'
+  | 'DESCEND'
+  | 'FALL'
+  | 'DIAGONAL'
+  | 'PARKOUR'
+
 /**
- * One path step as reported by the worker. `move` is the Moves enum entry name
- * (e.g. 'TRAVERSE_NORTH', 'PARKOUR_EAST') so the main thread can rebuild the
- * exact Movement via Moves.valueOf(move).apply0(context, src).
+ * One path step as reported by the worker. `move` is the Moves enum entry name that produced
+ * the edge on the worker's snapshot context, `kind` is the concrete movement class actually in
+ * the post-processed path, and `src`/`dest`/`cost`/`calculatedWhileLoaded` are worker-authoritative.
+ * The main thread reconstructs the Movement from this descriptor without consulting the world.
  */
 export interface PathStepDescriptor {
   move: string
+  kind: PathStepKind
   src: BlockCoord
   dest: BlockCoord
   /** Cost of the movement as overridden by Path.postProcess (min of calculated and node cost diff). */
   cost: number
+  /** Whether the destination chunk was loaded in the worker snapshot context (Path#postProcess). */
+  calculatedWhileLoaded: boolean
 }
 
 export interface SearchProgressMessage {

@@ -48,7 +48,7 @@ function setup (options: { settingsText?: string } = {}): Harness {
   if (options.settingsText !== undefined) {
     writeFileSync(join(dir, 'settings.txt'), options.settingsText, 'utf8')
   }
-  const bot = createFakeBot()
+  const bot = createFakeBot({ loadedChunks: [] })
   bots.push(bot)
   const logs: Array<{ level: string; message: string }> = []
   createBaritonePlugin({ dataDir: dir, logger: (level, message) => logs.push({ level, message }) })(asBot(bot), {} as never)
@@ -57,14 +57,15 @@ function setup (options: { settingsText?: string } = {}): Harness {
   baritone.getGameEventHandler().registerEventListener({
     onPathEvent: (event) => events.push(event)
   })
-  bot.emit('game')
   const worker = new FakePathWorker()
   baritone.pathWorker = worker as unknown as typeof baritone.pathWorker
+  // Load the origin chunk after replacing the worker so no real worker thread is spawned.
+  bot.addChunk(0, 0)
   return { bot, baritone, worker, events, logs }
 }
 
 function eastStep (x: number, y = 100, z = 0, cost = 1): PathStepDescriptor {
-  return { move: 'TRAVERSE_EAST', src: [x, y, z], dest: [x + 1, y, z], cost }
+  return { move: 'TRAVERSE_EAST', kind: 'TRAVERSE', src: [x, y, z], dest: [x + 1, y, z], cost, calculatedWhileLoaded: true }
 }
 
 function success (positions: BlockCoord[], steps: PathStepDescriptor[]): SearchOutcome {
@@ -167,7 +168,7 @@ describe('Baritone core + command execution', () => {
   it('loads settings from <dataDir>/settings.txt, logs through bot.baritone log events, and saves modified settings', () => {
     const dir = tempDir()
     writeFileSync(join(dir, 'settings.txt'), 'allowParkour true\nchatDebug true\n', 'utf8')
-    const bot = createFakeBot()
+    const bot = createFakeBot({ loadedChunks: [] })
     bots.push(bot)
     const logs: Array<{ level: string; message: string }> = []
     createBaritonePlugin({ dataDir: dir, logger: (level, message) => logs.push({ level, message }) })(asBot(bot), {} as never)

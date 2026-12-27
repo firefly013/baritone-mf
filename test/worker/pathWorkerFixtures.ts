@@ -10,6 +10,7 @@ import type { PathWorkerState } from '../../src/worker/pathWorker'
 import type { Goal } from '../../src/api/pathing/goals/Goal'
 import type { DimensionInfo } from '../../src/cache/DimensionInfo'
 import type {
+  AvoidanceSnapshot,
   CalculationContextSnapshot,
   ChunkLoadMessage,
   SearchRequestMessage,
@@ -114,6 +115,7 @@ export function makeContextSnapshot (
 
 export interface SearchMessageOptions {
   context?: CalculationContextSnapshot
+  avoidance?: AvoidanceSnapshot
   previousPath?: [number, number, number][] | null
   primaryTimeoutMS?: number
   failureTimeoutMS?: number
@@ -136,6 +138,7 @@ export function makeSearchMessage (
     primaryTimeoutMS: options.primaryTimeoutMS ?? 5000,
     failureTimeoutMS: options.failureTimeoutMS ?? 5000,
     dimension: FLAT_DIMENSION,
+    ...(options.avoidance === undefined ? {} : { avoidance: options.avoidance }),
     ...(options.cancelBuffer === undefined ? {} : { cancelBuffer: options.cancelBuffer })
   }
 }

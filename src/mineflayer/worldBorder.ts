@@ -8,6 +8,7 @@ const DEFAULT_SIZE = 29999984
 export interface WorldBorderPacketSource {
   _client: {
     on(event: string, listener: (packet: any) => void): void
+    removeListener?(event: string, listener: (packet: any) => void): void
   }
 }
 
@@ -24,18 +25,45 @@ export class WorldBorderTracker implements WorldBorderLike {
   private lerpStart = 0
   private lerpDuration = 0
   private readonly now: () => number
+  private packetSource: WorldBorderPacketSource | null = null
+  private readonly handlers: Array<[string, (packet: any) => void]> = []
 
   constructor (now: () => number = Date.now) {
     this.now = now
   }
 
   attach (bot: WorldBorderPacketSource): void {
-    bot._client.on('initialize_world_border', (packet: any) => this.handleInitialize(packet))
-    bot._client.on('world_border_center', (packet: any) => this.setCenter(packet.x, packet.z))
-    bot._client.on('world_border_size', (packet: any) => this.setSize(packet.diameter))
-    bot._client.on('world_border_lerp_size', (packet: any) => {
-      this.setSizeBetween(packet.oldDiameter, packet.newDiameter, packet.speed)
-    })
+    this.detach()
+    const p = bot._client
+    const handlers: Array<[string, (packet: any) => void]> = [
+      ['initialize_world_border', (packet: any) => this.handleInitialize(packet)],
+      ['world_border_center', (packet: any) => this.setCenter(packet.x, packet.z)],
+      ['world_border_size', (packet: any) => this.setSize(packet.diameter)],
+      ['world_border_lerp_size', (packet: any) => {
+        this.setSizeBetween(packet.oldDiameter, packet.newDiameter, packet.speed)
+      }]
+    ]
+    for (const [event, listener] of handlers) {
+      p.on(event, listener)
+      this.handlers.push([event, listener])
+    }
+    this.packetSource = bot
+  }
+
+  /** Removes the packet listeners added by attach (called on plugin shutdown). */
+  detach (): void {
+    const source = this.packetSource
+    if (source === null) {
+      return
+    }
+    const remove = source._client.removeListener
+    if (typeof remove === 'function') {
+      for (const [event, listener] of this.handlers) {
+        remove.call(source._client, event, listener)
+      }
+    }
+    this.handlers.length = 0
+    this.packetSource = null
   }
 
   handleInitialize (packet: { x: number; z: number; oldDiameter: number; newDiameter: number; speed: number }): void {

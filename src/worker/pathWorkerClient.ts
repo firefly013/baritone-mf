@@ -13,6 +13,7 @@ import type { Goal } from '../api/pathing/goals/Goal'
 import type { DimensionInfo } from '../cache/DimensionInfo'
 import type { ChunkSnapshot } from '../utils/WorldView'
 import type {
+  AvoidanceSnapshot,
   BlockCoord,
   CalculationContextSnapshot,
   CacheChunkMessage,
@@ -47,6 +48,8 @@ export interface PathSearchRequest {
   previousPath: { x: number; y: number; z: number }[] | null
   primaryTimeoutMS: number
   failureTimeoutMS: number
+  /** Main-thread avoidance inputs for Favoring (spawners + entities). */
+  avoidance?: AvoidanceSnapshot
 }
 
 export interface SearchProgress {
@@ -218,6 +221,7 @@ export class PathWorkerClient {
         primaryTimeoutMS: request.primaryTimeoutMS,
         failureTimeoutMS: request.failureTimeoutMS,
         dimension: this.dimension,
+        ...(request.avoidance === undefined ? {} : { avoidance: request.avoidance }),
         cancelBuffer
       }
       try {

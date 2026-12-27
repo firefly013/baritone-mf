@@ -60,15 +60,21 @@ function createHarness () {
   const settings = new Settings()
   settings.allowSwimming.value = true
 
-  const listeners: Array<{ onTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }> = []
+  const listeners: Array<{ onTick?(e: TickEvent): void; onPostTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }> = []
   const gameEventHandler = {
-    registerEventListener (l: { onTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }) {
+    registerEventListener (l: { onTick?(e: TickEvent): void; onPostTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }) {
       listeners.push(l)
     },
     onTick (e: TickEvent): void {
       events.push('dispatch')
       for (const l of [...listeners]) {
         l.onTick?.(e)
+      }
+    },
+    onPostTick (e: TickEvent): void {
+      events.push(`gameEventHandler.onPostTick:${e.getState()}:${e.getType()}:${e.getCount()}`)
+      for (const l of [...listeners]) {
+        l.onPostTick?.(e)
       }
     },
     onPlayerUpdate (e: PlayerUpdateEvent): void {
@@ -163,6 +169,9 @@ describe('installTickDriver', () => {
     const handle = installTickDriver(h.baritone as any, h.bot)
     expect(h.isDeferred()).toBe(true)
 
+    h.gameEventHandler.registerEventListener({
+      onPostTick: (event: TickEvent) => { h.events.push(`listener.onPostTick:${event.getType()}:${event.getCount()}`) }
+    })
     h.bot.emit('physicsTick')
     expect(h.events).toEqual([
       'dispatch',
@@ -174,14 +183,18 @@ describe('installTickDriver', () => {
       'playerUpdate:PRE',
       'look.onPlayerUpdate:PRE'
     ])
-    // POST and block actions are deferred until after mineflayer's updatePosition sends the packet
+    // POST, block actions and GameEventHandler.onPostTick are deferred until after
+    // mineflayer's updatePosition sends the packet.
     expect(h.events.some(e => e === 'playerUpdate:POST')).toBe(false)
     expect(h.events.some(e => e === 'input.tickBlockActions')).toBe(false)
+    expect(h.events.some(e => e.startsWith('gameEventHandler.onPostTick'))).toBe(false)
     await tick()
-    expect(h.events.slice(-3)).toEqual([
+    expect(h.events.slice(-5)).toEqual([
       'playerUpdate:POST',
       'look.onPlayerUpdate:POST',
-      'input.tickBlockActions'
+      'input.tickBlockActions',
+      'gameEventHandler.onPostTick:POST:IN:0',
+      'listener.onPostTick:IN:0'
     ])
     // end-of-tick cleanup clears the BlockStateInterface
     expect(h.baritone.bsi).toBeNull()
@@ -317,9 +330,9 @@ function createPacketOrderHarness (opts: PacketOrderOptions) {
     playerRotations: () => new Rotation(playerLike.getYRot(), playerLike.getXRot())
   }
 
-  const listeners: Array<{ onTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }> = []
+  const listeners: Array<{ onTick?(e: TickEvent): void; onPostTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }> = []
   const gameEventHandler = {
-    registerEventListener (l: { onTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }) {
+    registerEventListener (l: { onTick?(e: TickEvent): void; onPostTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }) {
       listeners.push(l)
     },
     onTick (e: TickEvent): void {
