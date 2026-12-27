@@ -23,6 +23,14 @@ export interface FakeBotOptions {
   height?: number
   host?: string
   port?: number
+  /** Chunks initially present in bot.world (default [[0, 0]]). */
+  loadedChunks?: Array<[number, number]>
+}
+
+export interface FakeColumn {
+  readonly minY: number
+  readonly worldHeight: number
+  getBlockStateId(pos: Vec3): number
 }
 
 export type FakeBot = EventEmitter & Record<string, any> & { baritone?: unknown }
@@ -33,7 +41,10 @@ export function createFakeBot (options: FakeBotOptions = {}): FakeBot {
   const height = options.height ?? 384
   const dimension = options.dimension ?? 'overworld'
   const bot = new EventEmitter() as FakeBot
-  bot._client = { on: () => {}, write: () => {}, ended: false }
+  const client = new EventEmitter() as EventEmitter & { write: (...args: unknown[]) => void, ended: boolean }
+  client.write = () => {}
+  client.ended = false
+  bot._client = client
   bot.options = { host: options.host ?? '127.0.0.1', port: options.port ?? 25565 }
   bot.game = { minY, height, dimension, gameMode: 'survival' }
   bot.entity = {
@@ -55,23 +66,50 @@ export function createFakeBot (options: FakeBotOptions = {}): FakeBot {
     isCollidedHorizontally: false,
     pose: 'standing'
   }
-  const floorAt = (x: number, y: number, z: number): boolean =>
-    y === floorY && Math.abs(Math.floor(x)) <= 16 && Math.abs(Math.floor(z)) <= 16
+  const overrides = new Map<string, number>()
+  const stateAt = (x: number, y: number, z: number): number => {
+    const key = `${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`
+    const override = overrides.get(key)
+    if (override !== undefined) {
+      return override
+    }
+    return y === floorY && Math.abs(Math.floor(x)) <= 32 && Math.abs(Math.floor(z)) <= 32 ? STONE_ID : AIR_ID
+  }
+  const columns = new Map<string, FakeColumn>()
+  const keyOf = (cx: number, cz: number): string => `${cx},${cz}`
+  const addChunk = (cx: number, cz: number): FakeColumn => {
+    const game = bot.game as { minY?: number; height?: number }
+    const column: FakeColumn = {
+      minY: game.minY ?? -64,
+      worldHeight: game.height ?? 384,
+      getBlockStateId: (pos: Vec3) => stateAt(pos.x, pos.y, pos.z)
+    }
+    columns.set(keyOf(cx, cz), column)
+    return column
+  }
   bot.world = {
-    getColumn: (cx: number, cz: number) => {
-      if (Math.abs(cx) > 1 || Math.abs(cz) > 1) {
-        return null
-      }
-      return {
-        minY,
-        worldHeight: height,
-        getBlockStateId: (pos: Vec3) => (floorAt(pos.x, pos.y, pos.z) ? STONE_ID : AIR_ID)
-      }
+    getColumn: (cx: number, cz: number) => columns.get(keyOf(cx, cz)) ?? null,
+    getColumns: () => [...columns.entries()].map(([key, column]) => {
+      const [cx, cz] = key.split(',').map(Number)
+      return { chunkX: String(cx), chunkZ: String(cz), column }
+    }),
+    get columns (): Record<string, FakeColumn> {
+      return Object.fromEntries(columns.entries())
     }
   }
+  bot.addChunk = addChunk
+  bot.removeChunk = (cx: number, cz: number): void => {
+    columns.delete(keyOf(cx, cz))
+  }
+  bot.setBlockState = (x: number, y: number, z: number, stateId: number): void => {
+    overrides.set(`${Math.floor(x)},${Math.floor(y)},${Math.floor(z)}`, stateId)
+  }
   bot.blockAt = (pos: Vec3) => ({
-    stateId: floorAt(pos.x, pos.y, pos.z) ? STONE_ID : AIR_ID
+    stateId: stateAt(pos.x, pos.y, pos.z)
   })
+  for (const [cx, cz] of options.loadedChunks ?? [[0, 0]]) {
+    addChunk(cx, cz)
+  }
   bot.registry = { effectsByName: {} }
   bot.inventory = { slots: new Array(46).fill(null) }
   bot.quickBarSlot = 0

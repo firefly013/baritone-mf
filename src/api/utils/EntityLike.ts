@@ -29,6 +29,8 @@ export interface EntityLike {
   isCreepy?(): boolean | undefined
   /** Registry id of this entity's type (vanilla EntityType key), e.g. "minecraft:zombie". */
   getType?(): string
+  /** Adapter category (mineflayer entity.kind, e.g. "Hostile mobs"); optional. */
+  getCategory?(): string | undefined
   /** Mirrors `entity instanceof LivingEntity` (players and mobs). */
   isLiving?(): boolean
   isSneaking?(): boolean

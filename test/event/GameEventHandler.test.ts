@@ -265,6 +265,17 @@ describe('GameEventHandler', () => {
     expect(queued).toEqual([chunk])
   })
 
+  it('packs a pre-captured snapshot on pre-unload even after the column was deleted from the world', () => {
+    const { baritone, queued, chunkSourceArgs } = makeHost({ chunkLoaded: false })
+    const handler = new GameEventHandler(baritone)
+    const snapshot = makeSnapshot(1, -2)
+
+    handler.onChunkEvent(new ChunkEvent(EventState.PRE, ChunkEvent.Type.UNLOAD, 1, -2), snapshot)
+
+    expect(chunkSourceArgs).toEqual([]) // snapshot provided: no live world probe needed
+    expect(queued).toEqual([snapshot])
+  })
+
   it('does not queue unloaded chunks that are not loaded and does not queue pre-load events', () => {
     const notLoaded = makeHost({ chunkLoaded: false })
     const handlerA = new GameEventHandler(notLoaded.baritone)

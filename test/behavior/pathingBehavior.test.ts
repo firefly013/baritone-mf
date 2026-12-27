@@ -3,7 +3,7 @@ import { PathingBehavior, RemotePath, type PathWorkerSearchLike } from '../../sr
 import type { IBaritone } from '../../src/api/IBaritone'
 import type { IPlayerContext } from '../../src/api/utils/IPlayerContext'
 import type { IInputOverrideHandler } from '../../src/api/utils/IInputOverrideHandler'
-import type { Input } from '../../src/api/utils/input/Input'
+import { Input } from '../../src/api/utils/input/Input'
 import type { Rotation } from '../../src/api/utils/Rotation'
 import { EventState } from '../../src/api/event/events/type/EventState'
 import { TickEvent, TickType } from '../../src/api/event/events/TickEvent'
@@ -13,14 +13,30 @@ import { PathingCommand } from '../../src/api/process/PathingCommand'
 import { PathingCommandType } from '../../src/api/process/PathingCommandType'
 import { Settings } from '../../src/api/Settings'
 import { BetterBlockPos } from '../../src/api/utils/BetterBlockPos'
+import { BlockPos } from '../../src/api/utils/BlockPos'
+import type { EntityLike } from '../../src/api/utils/EntityLike'
 import { CalculationContext } from '../../src/pathing/movement/CalculationContext'
+import { MovementDescend } from '../../src/pathing/movement/movements/MovementDescend'
+import { MovementFall } from '../../src/pathing/movement/movements/MovementFall'
+import { MovementTraverse } from '../../src/pathing/movement/movements/MovementTraverse'
+import { MovementParkour } from '../../src/pathing/movement/movements/MovementParkour'
+import { PathingCommandContext } from '../../src/utils/PathingCommandContext'
+import { WalkOffCalculationContext } from '../../src/process/ElytraProcess'
+import { handleSearchRequest } from '../../src/worker/pathWorker'
+import { PathWorkerClient, type PathWorkerLike } from '../../src/worker/pathWorkerClient'
 import type {
   PathSearchHandlers,
   PathSearchRequest,
   SearchOutcome,
   SearchProgress
 } from '../../src/worker/pathWorkerClient'
-import type { BlockCoord, PathStepDescriptor } from '../../src/worker/protocol'
+import type { BlockCoord, MainToWorkerMessage, PathStepDescriptor } from '../../src/worker/protocol'
+import {
+  FLAT_DIMENSION,
+  FLAT_HEIGHT,
+  FLAT_MIN_Y,
+  makeWorkerState
+} from '../worker/pathWorkerFixtures'
 import { TestContext, TestPlayer, TestWorld, fakeWorldData } from '../pathing/movement/helpers'
 
 class RecordingInputHandler {
@@ -82,17 +98,29 @@ const flush = async (): Promise<void> => {
   await new Promise(resolve => setImmediate(resolve))
 }
 
-function makeEnv () {
+function makeEnv (options: { worker?: PathWorkerSearchLike, settings?: Settings } = {}) {
   const world = new TestWorld()
   world.fill(-4, 63, -4, 14, 63, 4, 'stone')
   const player = new TestPlayer({ pos: { x: 0.5, y: 64, z: 0.5 }, onGround: true })
-  const settings = new Settings()
-  const ctx = new TestContext({
-    world,
-    player,
-    settings,
-    worldData: fakeWorldData({ dimension: { name: 'overworld', logicalHeight: 384, minY: -64 } })
-  })
+  const settings = options.settings ?? new Settings()
+  const spawnerLocations: BlockPos[] = []
+  const entities: EntityLike[] = []
+  const baseData = fakeWorldData({ dimension: { name: 'overworld', logicalHeight: 384, minY: -64 } })
+  const baseCached = baseData.getCachedWorld()
+  const worldData = {
+    dimension: { name: 'overworld', logicalHeight: 384, minY: -64 },
+    getWaypoints: () => baseData.getWaypoints(),
+    getCachedWorld: () => ({
+      getRegion: (x: number, z: number) => baseCached.getRegion(x, z),
+      queueForPacking: (chunk: Parameters<typeof baseCached.queueForPacking>[0]) => baseCached.queueForPacking(chunk),
+      isCached: (x: number, z: number) => baseCached.isCached(x, z),
+      getLocationsOf: (block: string) => block === 'spawner' ? [...spawnerLocations] : [],
+      reloadAllFromDisk: () => {},
+      save: () => {}
+    })
+  }
+  const ctx = new TestContext({ world, player, settings, worldData })
+  ;(ctx as unknown as { entities: () => Iterable<EntityLike> }).entities = () => entities
   const inputs = new RecordingInputHandler()
   const worker = new FakeWorker()
   const events: PathEvent[] = []
@@ -133,8 +161,11 @@ function makeEnv () {
     logNotification: () => {},
     bsi: null
   } as unknown as IBaritone
-  behavior = new PathingBehavior(baritone, { worker })
-  return { world, player, settings, ctx, inputs, worker, events, logs, control, calcFailedAtPreTick, lookTargets, baritone, behavior }
+  behavior = new PathingBehavior(baritone, { worker: options.worker ?? worker })
+  return {
+    world, player, settings, ctx, inputs, worker, events, logs, control, calcFailedAtPreTick,
+    lookTargets, baritone, behavior, spawnerLocations, entities
+  }
 }
 
 type Env = ReturnType<typeof makeEnv>
@@ -150,7 +181,7 @@ function startGoal (env: Env, goal: GoalBlock): boolean {
 }
 
 function eastStep (x: number, y = 64, z = 0, cost = 1): PathStepDescriptor {
-  return { move: 'TRAVERSE_EAST', src: [x, y, z], dest: [x + 1, y, z], cost }
+  return { move: 'TRAVERSE_EAST', kind: 'TRAVERSE', src: [x, y, z], dest: [x + 1, y, z], cost, calculatedWhileLoaded: true }
 }
 
 function success (positions: BlockCoord[], steps: PathStepDescriptor[], numNodesConsidered = 2): SearchOutcome {
@@ -242,7 +273,7 @@ describe('PathingBehavior', () => {
     expect(env.events).not.toContain(PathEvent.CALC_FAILED)
   })
 
-  it('dispatches CALC_FAILED on failure and on exception, but not on cancellation', async () => {
+  it('dispatches CALC_FAILED on failure, but not on exception or cancellation (upstream semantics)', async () => {
     // failure
     {
       const env = makeEnv()
@@ -259,7 +290,7 @@ describe('PathingBehavior', () => {
       expect(env.behavior.calcFailedLastTick()).toBe(false)
     }
 
-    // exception outcome: logged and CALC_FAILED
+    // exception outcome: logged, no CALC_FAILED (upstream PathingBehavior excludes EXCEPTION)
     {
       const env = makeEnv()
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -275,8 +306,10 @@ describe('PathingBehavior', () => {
         })
         await flush()
         expect(consoleError).toHaveBeenCalledWith('Pathing exception: worker exploded')
+        expect(env.behavior.getInProgress()).toBeNull()
         tick(env, 1)
-        expect(env.events).toContain(PathEvent.CALC_FAILED)
+        expect(env.events).not.toContain(PathEvent.CALC_FAILED)
+        expect(env.events).not.toContain(PathEvent.CALC_FINISHED_NOW_EXECUTING)
       } finally {
         consoleError.mockRestore()
       }
@@ -296,25 +329,71 @@ describe('PathingBehavior', () => {
     }
   })
 
-  it('treats a malformed worker path (movement destination mismatch) as an exception and fails', async () => {
+  it('logs a worker promise rejection as an exception without CALC_FAILED', async () => {
+    const env = makeEnv()
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      tick(env)
+      startGoal(env, new GoalBlock(1, 64, 0))
+      env.worker.reject(0, new Error('worker crashed'))
+      await flush()
+      expect(consoleError).toHaveBeenCalledWith('Pathing exception: worker crashed')
+      expect(env.behavior.getInProgress()).toBeNull()
+      expect(env.behavior.getCurrent()).toBeNull()
+      tick(env, 1)
+      expect(env.events).not.toContain(PathEvent.CALC_FAILED)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('treats a malformed worker path descriptor as a logged exception without CALC_FAILED', async () => {
     const env = makeEnv()
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       tick(env)
       startGoal(env, new GoalBlock(2, 64, 0))
-      // TRAVERSE_EAST from (0,64,0) actually ends at (1,64,0), not (2,64,0).
+      // TRAVERSE_EAST from (0,64,0) must end at (1,64,0), not (2,64,0).
       env.worker.resolve(0, success(
         [[0, 64, 0], [2, 64, 0]],
-        [{ move: 'TRAVERSE_EAST', src: [0, 64, 0], dest: [2, 64, 0], cost: 1 }]
+        [{ move: 'TRAVERSE_EAST', kind: 'TRAVERSE', src: [0, 64, 0], dest: [2, 64, 0], cost: 1, calculatedWhileLoaded: true }]
       ))
       await flush()
       expect(consoleError).toHaveBeenCalled()
       expect(env.behavior.getCurrent()).toBeNull()
       expect(env.behavior.getInProgress()).toBeNull()
       tick(env, 1)
-      expect(env.events).toContain(PathEvent.CALC_FAILED)
+      expect(env.events).not.toContain(PathEvent.CALC_FAILED)
     } finally {
       consoleError.mockRestore()
+    }
+  })
+
+  it('queues NEXT_CALC_FAILED when a next-segment search fails or throws while current exists', async () => {
+    for (const outcome of [
+      { status: 'failure' as const, positions: null, steps: null, numNodesConsidered: 1 },
+      { status: 'exception' as const, positions: null, steps: null, numNodesConsidered: 0, error: 'next boom' }
+    ]) {
+      const env = makeEnv()
+      env.settings.splicePath.value = false
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        tick(env)
+        expect(startGoal(env, new GoalBlock(2, 64, 0))).toBe(true)
+        env.worker.resolve(0, success([[0, 64, 0], [1, 64, 0]], [eastStep(0)]))
+        await flush()
+        tick(env, 1)
+        expect(env.worker.requests).toHaveLength(2)
+        env.worker.resolve(1, outcome)
+        await flush()
+        expect(env.behavior.getCurrent()).not.toBeNull()
+        expect(env.behavior.getNext()).toBeNull()
+        tick(env, 2)
+        expect(env.events).toContain(PathEvent.NEXT_CALC_FAILED)
+        expect(env.events).not.toContain(PathEvent.CALC_FAILED)
+      } finally {
+        consoleError.mockRestore()
+      }
     }
   })
 
@@ -447,5 +526,249 @@ describe('PathingBehavior', () => {
     expect(behavior.secretInternalSetGoalAndPath(new PathingCommand(goal, PathingCommandType.SET_GOAL_AND_PATH))).toBe(true)
     expect(worker.requests[0]!.goal.constructor.name).toBe('GoalXZ')
     expect(behavior.getGoal()).toBe(goal)
+  })
+
+  it('requestPause pauses on the next tick when safe to cancel and resumes afterwards', async () => {
+    const env = makeEnv()
+    tick(env)
+    expect(startGoal(env, new GoalBlock(1, 64, 0))).toBe(true)
+    env.worker.resolve(0, success([[0, 64, 0], [1, 64, 0]], [eastStep(0)]))
+    await flush()
+    tick(env, 1) // current.onTick returns true -> safeToCancel = true, unpausedLastTick = true
+    expect(env.behavior.isPathing()).toBe(true)
+
+    env.behavior.requestPause()
+    const clearedBefore = env.inputs.cleared
+    tick(env, 2)
+    expect(env.behavior.isPathing()).toBe(false)
+    expect(env.inputs.cleared).toBeGreaterThan(clearedBefore)
+    expect(env.inputs.stoppedBreaking).toBe(1)
+    expect(env.behavior.getCurrent()).not.toBeNull()
+
+    tick(env, 3) // pause was for one tick; pathing resumes
+    expect(env.behavior.isPathing()).toBe(true)
+  })
+
+  it('softCancelIfSafe only clears the segment when safe to cancel', async () => {
+    const env = makeEnv()
+    tick(env)
+    expect(startGoal(env, new GoalBlock(1, 64, 0))).toBe(true)
+    env.worker.resolve(0, success([[0, 64, 0], [1, 64, 0]], [eastStep(0)]))
+    await flush()
+    // Before the first current.onTick, safeToCancel is false: segment is kept.
+    env.behavior.softCancelIfSafe()
+    expect(env.behavior.getCurrent()).not.toBeNull()
+    expect(env.behavior.cancelSegmentIfSafe()).toBe(false)
+    expect(env.behavior.getCurrent()).not.toBeNull()
+
+    tick(env, 1) // establishes safeToCancel = true
+    const clearedBefore = env.inputs.cleared
+    env.behavior.softCancelIfSafe()
+    expect(env.behavior.getCurrent()).toBeNull()
+    expect(env.behavior.getNext()).toBeNull()
+    tick(env, 2) // cancelRequested clears the forced keys
+    expect(env.inputs.cleared).toBeGreaterThan(clearedBefore)
+    expect(env.behavior.isPathing()).toBe(false)
+  })
+
+  it('cancelSegmentIfSafe cancels the current segment and queues CANCELED when safe', async () => {
+    const env = makeEnv()
+    tick(env)
+    expect(startGoal(env, new GoalBlock(1, 64, 0))).toBe(true)
+    env.worker.resolve(0, success([[0, 64, 0], [1, 64, 0]], [eastStep(0)]))
+    await flush()
+    tick(env, 1)
+    expect(env.behavior.cancelSegmentIfSafe()).toBe(true)
+    expect(env.behavior.getCurrent()).toBeNull()
+    expect(env.inputs.stoppedBreaking).toBe(1)
+    tick(env, 2)
+    expect(env.events).toContain(PathEvent.CANCELED)
+  })
+
+  it('TickEvent OUT cancels the segment and cancels all processes without running tickPath', async () => {
+    const env = makeEnv()
+    tick(env)
+    expect(startGoal(env, new GoalBlock(2, 64, 0))).toBe(true)
+    env.worker.resolve(0, success([[0, 64, 0], [1, 64, 0]], [eastStep(0)]))
+    await flush()
+    tick(env, 1) // current.onTick + planning-ahead search (inProgress non-null)
+    expect(env.behavior.getCurrent()).not.toBeNull()
+    expect(env.behavior.getInProgress()).not.toBeNull()
+    env.inputs.setInputForceState(Input.MOVE_FORWARD, true)
+    env.inputs.stoppedBreaking = 0
+
+    env.behavior.onTick(new TickEvent(EventState.POST, TickType.OUT, 0))
+    expect(env.control.cancelEverything).toHaveBeenCalledTimes(1)
+    expect(env.worker.cancelCount).toBeGreaterThanOrEqual(1)
+    expect(env.behavior.getCurrent()).toBeNull()
+    expect(env.inputs.isInputForcedDown(Input.MOVE_FORWARD)).toBe(false)
+    expect(env.inputs.stoppedBreaking).toBe(1)
+    // CANCELED queued by the OUT handler is dispatched on the next IN tick.
+    tick(env, 2)
+    expect(env.events).toContain(PathEvent.CANCELED)
+  })
+
+  it('reports a non-zero ETA while moving between start and goal', async () => {
+    const env = makeEnv()
+    tick(env)
+    const goal = new GoalBlock(10, 64, 0)
+    expect(startGoal(env, goal)).toBe(true)
+    env.worker.resolve(0, success([[0, 64, 0], [1, 64, 0]], [eastStep(0)]))
+    await flush()
+    tick(env, 1)
+    env.player.position().set(3.5, 64, 0.5)
+    const eta = env.behavior.estimatedTicksToGoal()
+    expect(eta).not.toBeNull()
+    expect(eta!).toBeGreaterThan(0)
+    expect(Number.isFinite(eta!)).toBe(true)
+  })
+
+  it('uses PathingCommandContext desired context for the main context and worker snapshot', () => {
+    const env = makeEnv()
+    tick(env)
+    const walkOff = new WalkOffCalculationContext(env.baritone)
+    const goal = new GoalBlock(1, 64, 0)
+    expect(env.behavior.secretInternalSetGoalAndPath(
+      new PathingCommandContext(goal, PathingCommandType.SET_GOAL_AND_PATH, walkOff)
+    )).toBe(true)
+    expect(env.behavior.secretInternalGetCalculationContext()).toBe(walkOff)
+    const request = env.worker.requests[0]!
+    expect(request.context.allowFallIntoLava).toBe(true)
+    expect(request.context.minFallHeight).toBe(8)
+    expect(request.context.maxFallHeightNoWater).toBe(10000)
+    expect(request.context.forbidBlockChanges).toBe(true)
+  })
+
+  it('uses a threaded-safe CalculationContext for normal pathing commands', () => {
+    const env = makeEnv()
+    tick(env)
+    expect(startGoal(env, new GoalBlock(1, 64, 0))).toBe(true)
+    expect(env.behavior.secretInternalGetCalculationContext().safeForThreadedUse).toBe(true)
+  })
+
+  it('sends main-thread avoidance inputs (spawners + entities) in the search request', () => {
+    const env = makeEnv()
+    env.settings.avoidance.value = true
+    env.settings.mobSpawnerAvoidanceCoefficient.value = 2
+    env.settings.mobSpawnerAvoidanceRadius.value = 5
+    env.settings.mobAvoidanceCoefficient.value = 1.5
+    env.settings.mobAvoidanceRadius.value = 4
+    env.spawnerLocations.push(new BlockPos(5, 64, 0))
+    env.entities.push({
+      getName: () => 'zombie',
+      getType: () => 'minecraft:zombie',
+      getCategory: () => 'Hostile mobs',
+      isMob: () => true,
+      isLiving: () => true,
+      isAlive: () => true,
+      isCreepy: () => undefined,
+      blockPosition: () => new BlockPos(0, 64, 8)
+    } as unknown as EntityLike)
+    tick(env)
+    expect(startGoal(env, new GoalBlock(1, 64, 0))).toBe(true)
+    const avoidance = env.worker.requests[0]!.avoidance!
+    expect(avoidance.spawners).toEqual([[5, 64, 0]])
+    expect(avoidance.entities).toHaveLength(1)
+    expect(avoidance.entities[0]).toEqual({
+      name: 'zombie',
+      type: 'minecraft:zombie',
+      category: 'Hostile mobs',
+      mob: true,
+      living: true,
+      alive: true,
+      creepy: null,
+      x: 0,
+      y: 64,
+      z: 8
+    })
+  })
+
+  it('sends empty avoidance inputs without touching entities/spawners when avoidance is disabled', () => {
+    const env = makeEnv()
+    env.spawnerLocations.push(new BlockPos(5, 64, 0))
+    env.entities.push({
+      getName: () => 'zombie',
+      blockPosition: () => new BlockPos(0, 64, 8),
+      isMob: () => true
+    } as unknown as EntityLike)
+    tick(env)
+    expect(startGoal(env, new GoalBlock(1, 64, 0))).toBe(true)
+    expect(env.worker.requests[0]!.avoidance).toEqual({ spawners: [], entities: [] })
+  })
+
+  it('reconstructs RemotePath movements authoritatively from step descriptors without world lookups', () => {
+    const env = makeEnv()
+    // Remove the main-thread floor so any world-derived movement recreation would differ/fail.
+    env.world.fill(-4, 63, -4, 14, 63, 4, 'air')
+    const context = new CalculationContext(env.baritone)
+    const descend = new RemotePath(
+      [[0, 64, 0], [1, 63, 0]],
+      [{ move: 'DESCEND_EAST', kind: 'DESCEND', src: [0, 64, 0], dest: [1, 63, 0], cost: 5, calculatedWhileLoaded: false }],
+      new GoalBlock(1, 63, 0), 7, context
+    )
+    const descendMove = descend.movements()[0]!
+    expect(descendMove).toBeInstanceOf(MovementDescend)
+    expect(descendMove.getCost()).toBe(5)
+    expect(descendMove.calculatedWhileLoaded()).toBe(false)
+    expect((descendMove as unknown as { movesName: string | null }).movesName).toBe('DESCEND_EAST')
+
+    const fall = new RemotePath(
+      [[0, 64, 0], [0, 60, 0]],
+      [{ move: 'DESCEND_EAST', kind: 'FALL', src: [0, 64, 0], dest: [0, 60, 0], cost: 9, calculatedWhileLoaded: true }],
+      new GoalBlock(0, 60, 0), 8, context
+    )
+    expect(fall.movements()[0]).toBeInstanceOf(MovementFall)
+
+    const parkour = new RemotePath(
+      [[0, 64, 0], [3, 64, 0]],
+      [{ move: 'PARKOUR_EAST', kind: 'PARKOUR', src: [0, 64, 0], dest: [3, 64, 0], cost: 12, calculatedWhileLoaded: true }],
+      new GoalBlock(3, 64, 0), 9, context
+    )
+    expect(parkour.movements()[0]).toBeInstanceOf(MovementParkour)
+    expect(parkour.movements()[0]!.getDest()).toEqual(new BetterBlockPos(3, 64, 0))
+  })
+
+  it('round-trips a real worker handleSearchRequest result through PathWorkerClient into PathingBehavior/RemotePath', async () => {
+    const RoomChunks: Array<[number, number]> = [[-1, -1], [-1, 0], [0, -1], [0, 0]]
+    const state = makeWorkerState(RoomChunks)
+    const listeners = new Map<string, Array<(arg: any) => void>>()
+    const fakeWorker: PathWorkerLike = {
+      postMessage: (raw: unknown) => {
+        const message = raw as MainToWorkerMessage
+        if (message.type === 'search') {
+          const result = handleSearchRequest(message, state)
+          queueMicrotask(() => {
+            for (const listener of listeners.get('message') ?? []) listener(result)
+          })
+        }
+      },
+      on: (event: string, listener: (arg: any) => void) => {
+        const list = listeners.get(event) ?? []
+        list.push(listener)
+        listeners.set(event, list)
+        return fakeWorker
+      },
+      terminate: async () => 0
+    }
+    const client = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => fakeWorker
+    })
+    const env = makeEnv({ worker: client })
+    tick(env)
+    expect(startGoal(env, new GoalBlock(3, 64, 0))).toBe(true)
+    // Change the main world after the worker computed against its snapshot; authoritative step
+    // descriptors must still reconstruct without re-deriving movements on the main thread.
+    env.world.fill(1, 63, 0, 3, 63, 0, 'air')
+    await flush()
+    await flush()
+    const current = env.behavior.getCurrent()
+    expect(current).not.toBeNull()
+    expect(current!.getPath().positions().map(p => [p.x, p.y, p.z])).toEqual([
+      [0, 64, 0], [1, 64, 0], [2, 64, 0], [3, 64, 0]
+    ])
+    expect(current!.getPath().movements().every(m => m instanceof MovementTraverse)).toBe(true)
   })
 })

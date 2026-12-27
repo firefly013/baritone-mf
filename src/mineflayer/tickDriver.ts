@@ -141,7 +141,8 @@ export function installTickDriver (
     preTickDone = false
     postTickDone = false
 
-    const tickEvent = new TickEvent(EventState.PRE, TickType.IN, tickCount++)
+    const tick = tickCount++
+    const tickEvent = new TickEvent(EventState.PRE, TickType.IN, tick)
 
     // 1. TickEvent(IN): GameEventHandler.onTick refreshes the BlockStateInterface and dispatches
     // to all registered listeners (behaviors run in registration order; PathingBehavior.onTick
@@ -162,10 +163,13 @@ export function installTickDriver (
 
     // 3. POST phase: process.nextTick runs after updatePosition. Look POST first (restore SERVER
     // rotation / smoothLook write-back), then block break/place actions so their objectMouseOver
-    // raycast and block_dig/block_place/use_item packets happen after the look/position packet.
+    // raycast and block_dig/block_place/use_item packets happen after the look/position packet,
+    // then GameEventHandler.onPostTick (upstream TickEvent POST, type IN at end of tick; Elytra
+    // listens for it to schedule its off-thread angle solve after the player's position update).
     process.nextTick(() => {
       gameEventHandler.onPlayerUpdate?.call(gameEventHandler, new PlayerUpdateEvent(EventState.POST))
       inputOverrideHandler.tickBlockActions?.()
+      gameEventHandler.onPostTick?.call(gameEventHandler, new TickEvent(EventState.POST, TickType.IN, tick))
     })
 
     // End-of-tick TickEvent(OUT) equivalent: clear the BlockStateInterface. We deliberately do

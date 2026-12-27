@@ -85,6 +85,38 @@ describe('MineflayerWorldView', () => {
     expect(view.getChunkSource().getChunk(3, 3, null, false)).toBeNull()
     expect(view.getWorldBorder().getMaxX()).toBe(14999992)
   })
+
+  it('tracks bot.game bounds dynamically and never serves a stale cached column after reload/dimension change', () => {
+    const bot = makeBot()
+    const view = new MineflayerWorldView(bot)
+    expect(view.getMinY()).toBe(-64)
+    expect(view.getMaxY()).toBe(319)
+
+    // Reload the (5,64,5) chunk with a fresh column object that has different contents.
+    const reloaded = {
+      minY: -64,
+      worldHeight: 384,
+      getBlockStateId (pos: Vec3): number {
+        return pos.x === 9 && pos.y === 64 && pos.z === 9 ? STONE.stateId : 0
+      }
+    }
+    ;(bot.world as unknown as { getColumn: (cx: number, cz: number) => unknown }).getColumn =
+      (cx: number, cz: number) => (cx === 0 && cz === 0 ? reloaded : null)
+    expect(view.getBlockState(new BlockPos(5, 64, 5)).isAir()).toBe(true)
+    expect(view.getBlockState(new BlockPos(9, 64, 9))).toBe(STONE)
+
+    // Overworld -> nether bounds update without recreating the view.
+    ;(bot.game as unknown as { minY: number, height: number, dimension: string }).minY = 0
+    ;(bot.game as unknown as { minY: number, height: number, dimension: string }).height = 256
+    ;(bot.game as unknown as { minY: number, height: number, dimension: string }).dimension = 'the_nether'
+    expect(view.getMinY()).toBe(0)
+    expect(view.getMaxY()).toBe(255)
+    expect(view.getHeight()).toBe(256)
+    expect(view.getBlockState(new BlockPos(9, 64, 9))).toBe(STONE)
+    ;(bot.world as unknown as { getColumn: (cx: number, cz: number) => unknown }).getColumn = () => null
+    expect(view.hasChunk(0, 0)).toBe(false)
+    expect(view.getBlockState(new BlockPos(9, 64, 9)).isAir()).toBe(true)
+  })
 })
 
 describe('MineflayerPlayerContext', () => {
@@ -157,6 +189,10 @@ describe('MineflayerPlayerContext', () => {
       ['arrow', false],
       ['pig', undefined],
       ['item', false]
+    ])
+    expect([...ctx.entities()].map(e => e.getCategory?.())).toEqual([
+      'Hostile mobs', 'Passive mobs', undefined, 'Immobile', 'Projectiles',
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined
     ])
   })
 

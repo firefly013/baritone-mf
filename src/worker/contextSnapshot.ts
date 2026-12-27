@@ -10,6 +10,9 @@ import type { EquipmentSlot, ItemLike } from '../api/utils/PlayerLike'
 import type { IWorldData } from '../api/cache/IWorldData'
 import type { DimensionInfo } from '../cache/DimensionInfo'
 import type {
+  AvoidanceEntitySnapshot,
+  AvoidanceSnapshot,
+  BlockCoord,
   CalculationContextSnapshot,
   ItemLikeSnapshot,
   WorkerPlayerSnapshot,
@@ -117,4 +120,45 @@ export function buildCalculationContextSnapshot (
     }
   }
   return snapshot
+}
+
+/**
+ * Main-thread Avoidance inputs (upstream Favoring's Avoidance.create runs before submitting the
+ * search). Only queried when the corresponding coefficient is not 1.0, mirroring Avoidance.create.
+ */
+export function buildAvoidanceSnapshot (baritone: IBaritone): AvoidanceSnapshot {
+  const settings = baritone.settings()
+  if (!settings.avoidance.value) {
+    return { spawners: [], entities: [] }
+  }
+  const ctx = baritone.getPlayerContext()
+  const spawners: BlockCoord[] = []
+  if (settings.mobSpawnerAvoidanceCoefficient.value !== 1.0) {
+    const feet = ctx.playerFeet()
+    const locations = ctx.worldData().getCachedWorld().getLocationsOf('spawner', 1, feet.x, feet.z, 2)
+    for (const pos of locations) {
+      spawners.push([pos.x, pos.y, pos.z])
+    }
+  }
+  const entities: AvoidanceEntitySnapshot[] = []
+  if (settings.mobAvoidanceCoefficient.value !== 1.0) {
+    for (const entity of ctx.entitiesStream()) {
+      const pos = entity.blockPosition()
+      const mob = entity.isMob?.()
+      const creepy = entity.isCreepy?.()
+      entities.push({
+        name: entity.getName(),
+        type: entity.getType?.() ?? null,
+        category: entity.getCategory?.() ?? null,
+        mob: mob === undefined ? null : mob,
+        living: entity.isLiving?.() ?? null,
+        alive: entity.isAlive?.() ?? true,
+        creepy: creepy === undefined ? null : creepy,
+        x: pos.x,
+        y: pos.y,
+        z: pos.z
+      })
+    }
+  }
+  return { spawners, entities }
 }

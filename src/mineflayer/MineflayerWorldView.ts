@@ -25,8 +25,6 @@ export interface MineflayerWorldViewOptions {
 }
 
 export class MineflayerWorldView implements WorldLike {
-  readonly minY: number
-  readonly height: number
   private readonly bot: Bot
   private readonly source: MineflayerLoadedChunkSource
   private readonly options: MineflayerWorldViewOptions
@@ -34,9 +32,16 @@ export class MineflayerWorldView implements WorldLike {
   constructor (bot: Bot, options: MineflayerWorldViewOptions = {}) {
     this.bot = bot
     this.source = new MineflayerLoadedChunkSource(bot)
-    this.minY = this.source.minY
-    this.height = this.source.height
     this.options = options
+  }
+
+  /** Dynamic bounds: track bot.game minY/height across dimension changes. */
+  get minY (): number {
+    return this.source.minY
+  }
+
+  get height (): number {
+    return this.source.height
   }
 
   getState (x: number, y: number, z: number): BlockState | null {

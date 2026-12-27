@@ -36,6 +36,7 @@ import { SelectionManager } from '../selection/SelectionManager'
 import { FasterWorldScanner } from '../cache/FasterWorldScanner'
 import { CommandManager } from '../command/manager/CommandManager'
 import { WorldProvider, type InitWorldOptions } from '../cache/WorldProvider'
+import type { WorldData } from '../cache/WorldData'
 import { parseDimensionName, worldHeight, type DimensionInfo } from '../cache/DimensionInfo'
 import { MineflayerPlayerContext } from '../mineflayer/MineflayerPlayerContext'
 import { WorldBorderTracker, type WorldBorderPacketSource } from '../mineflayer/worldBorder'
@@ -107,12 +108,17 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
 
   /** Path calculation worker for the current dimension; replaced on world/dimension change. */
   pathWorker: PathWorkerClient | null = null
-  /** Packer worker client for the current dimension (Phase 1 packing stays synchronous in CachedWorld). */
+  /**
+   * Packer worker client for the current dimension. Known limitation: packing still runs
+   * synchronously inside CachedWorld.queueForPacking on the main thread; this client is created,
+   * reset on dimension change and terminated on shutdown but pack() is not yet called.
+   */
   packerClient: PackerClient | null = null
 
   private readonly shutdownHooks: Array<() => void> = []
   private readonly unsubscribeLog: () => void
   private isShutdown = false
+  private cachedWorldListenerTarget: WorldData | null = null
 
   constructor (bot: Bot, options: BaritonePluginOptions = {}) {
     super()
@@ -308,6 +314,10 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
       // Dimension/world change: upstream ticks TickEvent OUT with no world, cancelling all pathing.
       this.pathingBehavior.forceCancel()
     }
+    if (this.cachedWorldListenerTarget !== null) {
+      this.cachedWorldListenerTarget.cache.setChunkListener(null)
+      this.cachedWorldListenerTarget = null
+    }
     const oldPathWorker = this.pathWorker
     const oldPackerClient = this.packerClient
     this.pathWorker = new PathWorkerClient({
@@ -317,7 +327,21 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
       ...(this.options.workerSetupModule === undefined ? {} : { workerSetupModule: this.options.workerSetupModule })
     })
     this.packerClient = new PackerClient(dimension, undefined, this.settingsInstance)
-    this.worldProvider.getCurrentWorld()?.cache.setPositionProvider(() => this.playerContext.playerFeet())
+    const currentWorld = this.worldProvider.getCurrentWorld()
+    if (currentWorld !== null) {
+      currentWorld.cache.setPositionProvider(() => this.playerContext.playerFeet())
+      // Every cached chunk produced after this point (fresh packs, tracked-block repacks, repack
+      // commands, disk region loads) is mirrored into the path worker.
+      currentWorld.cache.setChunkListener(chunk => {
+        if (this.worldProvider.getCurrentWorld() === currentWorld) {
+          this.pathWorker?.cacheChunk(chunkToCacheMessage(chunk))
+        }
+      })
+      this.cachedWorldListenerTarget = currentWorld
+      for (const chunk of currentWorld.cache.getAllCachedChunks()) {
+        this.pathWorker.cacheChunk(chunkToCacheMessage(chunk))
+      }
+    }
     if (oldPathWorker !== null) {
       void oldPathWorker.terminate().catch(error => {
         console.error('Baritone: failed to terminate old path worker: ' + String(error))
@@ -331,24 +355,12 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
   }
 
   /**
-   * Called after the chunkColumnLoad ChunkEvent has been queued for packing: mirror the loaded
-   * column and the freshly packed 2-bit cached chunk into the path worker.
+   * Called with the snapshot captured once for a chunkColumnLoad event, before GameEventHandler
+   * repacks it (whose CachedWorld listener mirrors the packed chunk via cacheChunk).
    */
-  handleChunkColumnLoad (snapshot: ChunkSnapshot | null, chunkX: number, chunkZ: number): void {
-    const worker = this.pathWorker
-    if (worker === null) {
-      return
-    }
+  handleChunkColumnLoad (snapshot: ChunkSnapshot | null, _chunkX: number, _chunkZ: number): void {
     if (snapshot !== null) {
-      worker.chunkLoad(snapshot)
-    }
-    const world = this.worldProvider.getCurrentWorld()
-    if (world === null) {
-      return
-    }
-    const cached = world.cache.getCachedChunk(chunkX, chunkZ)
-    if (cached !== null) {
-      worker.cacheChunk(chunkToCacheMessage(cached))
+      this.pathWorker?.chunkLoad(snapshot)
     }
   }
 
@@ -372,18 +384,30 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
       return
     }
     this.isShutdown = true
-    for (const hook of this.shutdownHooks.splice(0)) {
-      hook()
-    }
+    // Cancel pathing and release owned controlState keys before uninstalling the tick driver.
     try {
       this.pathingBehavior.forceCancel()
     } catch (error) {
       console.error('Baritone shutdown: failed to cancel pathing: ' + String(error))
     }
+    try {
+      this.inputOverrideHandler.clearAllKeys()
+      this.inputOverrideHandler.releaseOwnedControls()
+    } catch (error) {
+      console.error('Baritone shutdown: failed to release controls: ' + String(error))
+    }
+    for (const hook of this.shutdownHooks.splice(0)) {
+      hook()
+    }
+    this.worldBorder.detach()
     const pathWorker = this.pathWorker
     const packerClient = this.packerClient
     this.pathWorker = null
     this.packerClient = null
+    if (this.cachedWorldListenerTarget !== null) {
+      this.cachedWorldListenerTarget.cache.setChunkListener(null)
+      this.cachedWorldListenerTarget = null
+    }
     if (pathWorker !== null) {
       void pathWorker.terminate().catch(error => {
         console.error('Baritone shutdown: failed to terminate path worker: ' + String(error))

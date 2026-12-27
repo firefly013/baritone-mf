@@ -46,6 +46,12 @@ export class CachedWorld implements ICachedWorld {
   /** Optional provider for the player's position used by prune(); upstream reads it from BaritoneAPI. */
   private positionProvider: (() => BlockPos | null) | null = null
 
+  /**
+   * Called whenever a chunk is cached (fresh pack, tracked-block repack, repack command) or a
+   * region is loaded from disk. Baritone forwards these CachedChunks to the path worker mirror.
+   */
+  private chunkListener: ((chunk: CachedChunk) => void) | null = null
+
   constructor (directory: string, dimension: DimensionInfo, settings?: Settings) {
     try {
       mkdirSync(directory, { recursive: true })
@@ -63,6 +69,11 @@ export class CachedWorld implements ICachedWorld {
    */
   setPositionProvider (provider: (() => BlockPos | null) | null): void {
     this.positionProvider = provider
+  }
+
+  /** Register a listener for newly packed or disk-loaded chunks (null to clear). */
+  setChunkListener (listener: ((chunk: CachedChunk) => void) | null): void {
+    this.chunkListener = listener
   }
 
   queueForPacking (chunk: ChunkSnapshot): void {
@@ -148,6 +159,16 @@ export class CachedWorld implements ICachedWorld {
   updateCachedChunk (chunk: CachedChunk): void {
     const region = this.getOrCreateRegion(chunk.x >> 5, chunk.z >> 5)
     region.updateCachedChunk(chunk.x & 31, chunk.z & 31, chunk)
+    this.chunkListener?.(chunk)
+  }
+
+  /** All cached chunks currently in memory (used to seed a freshly created worker mirror). */
+  getAllCachedChunks (): CachedChunk[] {
+    const res: CachedChunk[] = []
+    for (const region of this.allRegions()) {
+      res.push(...region.allChunks())
+    }
+    return res
   }
 
   getCachedChunk (chunkX: number, chunkZ: number): CachedChunk | null {
@@ -225,6 +246,11 @@ export class CachedWorld implements ICachedWorld {
   reloadAllFromDisk (): void {
     for (const region of this.allRegions()) {
       region.load(this.directory)
+      if (this.chunkListener !== null) {
+        for (const chunk of region.allChunks()) {
+          this.chunkListener(chunk)
+        }
+      }
     }
   }
 
@@ -251,6 +277,11 @@ export class CachedWorld implements ICachedWorld {
       return raced
     }
     this.cachedRegions.set(id, newRegion)
+    if (this.chunkListener !== null) {
+      for (const chunk of newRegion.allChunks()) {
+        this.chunkListener(chunk)
+      }
+    }
     return newRegion
   }
 

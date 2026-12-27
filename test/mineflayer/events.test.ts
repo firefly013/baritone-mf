@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
@@ -8,14 +9,18 @@ import { BlockState } from '../../src/utils/BlockState'
 import type { BlockChangeEvent } from '../../src/api/event/events/BlockChangeEvent'
 import type { ChunkEvent } from '../../src/api/event/events/ChunkEvent'
 import type { WorldEvent } from '../../src/api/event/events/WorldEvent'
+import type { PacketEvent } from '../../src/api/event/events/PacketEvent'
 
 const STONE = BlockState.fromName('stone')
 
 function setup (game: Record<string, any> = { dimension: 'overworld', minY: -64, height: 384 }) {
   const handlers = new Map<string, (...args: any[]) => void>()
+  const client = new EventEmitter() as EventEmitter & { write: (name: string, params?: unknown) => void }
+  client.write = () => {}
   const bot = {
     options: { host: 'example.org', port: 25565 },
     game,
+    _client: client,
     on: (event: string, fn: (...args: any[]) => void) => handlers.set(event, fn),
     removeListener: (event: string) => handlers.delete(event)
   } as unknown as Bot
@@ -24,16 +29,20 @@ function setup (game: Record<string, any> = { dimension: 'overworld', minY: -64,
     chunks: [] as ChunkEvent[],
     worlds: [] as WorldEvent[],
     deaths: 0,
-    changed: 0
+    changed: 0,
+    received: [] as PacketEvent[],
+    sent: [] as PacketEvent[]
   }
   const events = {
     onBlockChange: (e: BlockChangeEvent) => calls.blocks.push(e),
     onChunkEvent: (e: ChunkEvent) => calls.chunks.push(e),
     onWorldEvent: (e: WorldEvent) => calls.worlds.push(e),
-    onPlayerDeath: () => { calls.deaths++ }
+    onPlayerDeath: () => { calls.deaths++ },
+    onReceivePacket: (e: PacketEvent) => calls.received.push(e),
+    onSendPacket: (e: PacketEvent) => calls.sent.push(e)
   }
   const off = wireBotEvents(bot, events, { dataDir: '/data', onWorldChanged: () => { calls.changed++ } })
-  return { bot, handlers, calls, off }
+  return { bot, handlers, calls, off, client }
 }
 
 describe('worldDescriptorFor', () => {
@@ -91,5 +100,29 @@ describe('wireBotEvents', () => {
 
     off()
     expect(handlers.size).toBe(0)
+  })
+
+  it('dispatches receive/send packet events with protocol packet names', async () => {
+    const { client, calls, off } = setup()
+    client.emit('packet',
+      { teleportId: 1, x: 10, y: 60, z: -3, yaw: 0, pitch: 0 },
+      { name: 'position', state: 'play' }
+    )
+    expect(calls.received).toHaveLength(1)
+    expect(calls.received[0]!.getState()).toBe(EventState.PRE)
+    expect((calls.received[0]!.getPacket() as any).name).toBe('position')
+    expect((calls.received[0]!.getPacket() as any).teleportId).toBe(1)
+    await Promise.resolve()
+    expect(calls.received).toHaveLength(2)
+    expect(calls.received[1]!.getState()).toBe(EventState.POST)
+
+    client.write('position', { teleportId: 2, x: 1, y: 2, z: 3 })
+    expect(calls.sent).toHaveLength(2)
+    expect(calls.sent[0]!.getState()).toBe(EventState.PRE)
+    expect(calls.sent[1]!.getState()).toBe(EventState.POST)
+    expect((calls.sent[0]!.getPacket() as any).name).toBe('position')
+
+    off()
+    expect(client.listenerCount('packet')).toBe(0)
   })
 })
