@@ -894,10 +894,14 @@ describe('physics extension start_fall_flying bridge (vanilla LocalPlayer.aiStep
     waterBot.physics.simulatePlayer(makeElytraState(waterBot, { jump: true }), waterWorld)
     expect(waterBot.writes).toHaveLength(0)
 
-    const flaggedBot = makeElytraBot({ onGround: false })
-    flaggedBot.entity.isInWater = true
-    flaggedBot.physics.simulatePlayer(makeElytraState(flaggedBot, { jump: true }), AIR_WORLD())
-    expect(flaggedBot.writes).toHaveLength(0)
+    // Vanilla refreshes isInWater earlier in the same tick before aiStep: stale prior-tick
+    // entity/state flags do not block a fresh jump on the tick the bot leaves the water.
+    const exitedBot = makeElytraBot({ onGround: false })
+    exitedBot.entity.isInWater = true
+    const exitedState = makeElytraState(exitedBot, { jump: true })
+    exitedState.isInWater = true
+    exitedBot.physics.simulatePlayer(exitedState, AIR_WORLD())
+    expect(exitedBot.writes).toHaveLength(1)
   })
 
   it('matches vanilla 1.21.4: lava alone does not block start_fall_flying', () => {

@@ -1454,7 +1454,11 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     if (state.elytraFlying === true || entity.elytraFlying === true) return false
     if (state.onGround === true) return false
     if (hasVehicle) return false
-    if (touchingWater || state.isInWater === true || entity.isInWater === true) return false
+    // Player.tryToStartFallFlying checks !isInWater() using the state refreshed earlier this
+    // tick (Entity.baseTick -> updateInWaterStateAndDoFluidPushing), not last tick's flags:
+    // the fresh world scan (`touchingWater`) is authoritative, so a jump pressed on the exact
+    // tick the bot leaves water still starts fall flying.
+    if (touchingWater) return false
     if (isFlyingState(state, bot)) return false
     if (hasLevitationEffect(state, bot)) return false
     if (!hasGliderInChest(bot)) return false

@@ -136,7 +136,7 @@ describe('phase 1 E2E elytra auto-jump takeoff (real 1.21.4 server)', () => {
           )
         }
         expect(bot.entity.onGround).toBe(false)
-        expect(startFallFlyingPackets.length).toBeGreaterThanOrEqual(1)
+        expect(startFallFlyingPackets.length).toBe(1)
         const startPacket = startFallFlyingPackets[0]!.params
         expect(startPacket.actionId).toBe('start_fall_flying')
         expect(startPacket.entityId).toBe((bot.entity as unknown as { id?: number }).id)
@@ -170,7 +170,7 @@ describe('phase 1 E2E elytra auto-jump takeoff (real 1.21.4 server)', () => {
         expect(fireworkCountAfter).toBeLessThan(fireworkCountBefore)
         expect(sampleSummary.minDistanceToGoal).toBeLessThan(20)
         expect(sampleSummary.maxX).toBeGreaterThan(40)
-        expect(startFallFlyingPackets.length).toBeGreaterThanOrEqual(1)
+        expect(startFallFlyingPackets.length).toBe(1)
         expect(collectLogProblems(session)).toEqual([])
         expect(collectPathProblems(session)).toEqual([])
         await waitForNpfDestroyed(flightNpf)
