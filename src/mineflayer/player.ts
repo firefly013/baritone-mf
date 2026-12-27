@@ -49,7 +49,7 @@ interface RawItem {
   maxDurability?: number | null
 }
 
-function toItemLike (raw: RawItem | null | undefined): ItemLike {
+export function toItemLike (raw: RawItem | null | undefined): ItemLike {
   if (raw == null) {
     return EMPTY_ITEM
   }

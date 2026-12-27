@@ -10,6 +10,7 @@ import type { IPlayerContext } from './utils/IPlayerContext'
 import type { IWorldProvider } from './cache/IWorldProvider'
 import type { IPathingControlManager } from './pathing/calc/IPathingControlManager'
 import type { ICustomGoalProcess } from './process/ICustomGoalProcess'
+import type { IMineProcess } from './process/IMineProcess'
 import type { IEventBus } from './event/listener/IEventBus'
 import type { Settings } from './Settings'
 import type { Goal } from './pathing/goals/Goal'
@@ -33,4 +34,6 @@ export interface IBaritone {
   getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
   /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional like getElytraProcess. */
   getInventoryBehavior?(): { hasGenericThrowaway(): boolean }
+  /** Mine process (Phase 2). */
+  getMineProcess(): IMineProcess
 }

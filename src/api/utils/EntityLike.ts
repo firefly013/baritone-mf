@@ -3,6 +3,7 @@
 import type { Vec3 } from 'vec3'
 import type { BlockPos } from './BlockPos'
 import type { AABB } from './AABB'
+import type { ItemLike } from './PlayerLike'
 
 export interface EntityLike {
   readonly position: Vec3
@@ -17,4 +18,6 @@ export interface EntityLike {
   isSneaking?(): boolean
   getWidth?(): number
   getHeight?(): number
+  /** Upstream ItemEntity#getItem(): the dropped stack for item entities, null otherwise. */
+  getItem?(): ItemLike | null
 }

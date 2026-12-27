@@ -241,6 +241,10 @@ class FakeHost implements IBaritoneCommandHost {
     return this.customGoalProcess
   }
 
+  getMineProcess (): never {
+    throw new Error('unused')
+  }
+
   getWorldProvider (): IWorldProvider {
     return {
       getCurrentWorld: () => null,

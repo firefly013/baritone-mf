@@ -13,6 +13,8 @@ import './GoalComposite'
 import './GoalInverted'
 import './GoalRunAway'
 import './GoalStrictDirection'
+import './GoalThreeBlocks'
+import './GoalRunAwayNoGoal'
 
 /**
  * An abstract Goal for pathing, can be anything from a specific block to just a Y coordinate.

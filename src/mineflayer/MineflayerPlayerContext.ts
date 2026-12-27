@@ -8,12 +8,12 @@ import { Rotation } from '../api/utils/Rotation'
 import { AABB } from '../api/utils/AABB'
 import { RayTraceUtils } from '../utils/RayTraceUtils'
 import { IPlayerContext } from '../api/utils/IPlayerContext'
-import { MineflayerPlayer } from './player'
+import { MineflayerPlayer, toItemLike } from './player'
 import { MineflayerPlayerController } from './MineflayerPlayerController'
 import { MineflayerWorldView } from './MineflayerWorldView'
 import type { IBaritone } from '../api/IBaritone'
 import type { IPlayerController } from '../api/utils/IPlayerController'
-import type { PlayerLike } from '../api/utils/PlayerLike'
+import type { ItemLike, PlayerLike } from '../api/utils/PlayerLike'
 import type { WorldLike } from '../api/utils/WorldLike'
 import type { EntityLike } from '../api/utils/EntityLike'
 import type { HitResult } from '../api/utils/HitResult'
@@ -70,6 +70,22 @@ class MineflayerEntity implements EntityLike {
 
   isSneaking (): boolean {
     return this.entity.crouching === true || this.entity.isSneaking === true
+  }
+
+  getItem (): ItemLike | null {
+    const getDroppedItem = (this.entity as { getDroppedItem?: () => unknown }).getDroppedItem
+    if (typeof getDroppedItem !== 'function') {
+      return null
+    }
+    const raw = getDroppedItem.call(this.entity)
+    if (raw === null || raw === undefined || typeof raw !== 'object') {
+      return null
+    }
+    const item = raw as { name?: unknown, type?: unknown, count?: unknown }
+    if (typeof item.name !== 'string' || typeof item.type !== 'number' || typeof item.count !== 'number') {
+      return null
+    }
+    return toItemLike(raw as Parameters<typeof toItemLike>[0])
   }
 }
 
