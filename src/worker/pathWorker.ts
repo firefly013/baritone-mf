@@ -135,6 +135,8 @@ class WorkerPlayer implements PlayerLike {
   setXRot (_xRot: number): void {}
   yRotO = 0
   xRotO = 0
+  // SprintJump (the only getSpeed consumer) runs on the main thread; worker pathfinding never reads it.
+  getSpeed (): number { return 0.13 }
   getEyeHeight (_pose?: string): number { return 1.62 }
   getEyePosition (_partialTicks?: number): Vec3 { return new Vec3(0, 1.62, 0) }
   getFoodData (): FoodDataLike { return { getFoodLevel: () => this.foodLevel } }
