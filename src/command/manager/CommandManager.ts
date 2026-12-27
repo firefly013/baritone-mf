@@ -5,7 +5,6 @@ import type { ICommand } from '../../api/command/ICommand'
 import type { ICommandManager } from '../../api/command/ICommandManager'
 import type { ICommandArgument } from '../../api/command/argument/ICommandArgument'
 import { CommandException } from '../../api/command/exception/CommandException'
-import { CommandNotFoundException } from '../../api/command/exception/CommandNotFoundException'
 import { CommandUnhandledException } from '../../api/command/exception/CommandUnhandledException'
 import type { ICommandException } from '../../api/command/exception/ICommandException'
 import { TabCompleteHelper } from '../../api/command/helpers/TabCompleteHelper'
@@ -155,9 +154,8 @@ export class CommandManager implements ICommandManager {
     const command = this.getCommand(label)
     const consumer = new ArgConsumer(this, args)
     if (command === null) {
-      if (source.trim() !== '') {
-        new CommandNotFoundException(label).handle(null, null, this.baritone)
-      }
+      // Upstream CommandManager#execute silently returns null for unknown labels; chat prefix
+      // handlers (ExampleBaritoneControl) log CommandNotFoundException themselves.
       return null
     }
     try {

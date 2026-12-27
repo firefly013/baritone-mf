@@ -73,9 +73,10 @@ function isSingleValueData (data: ChunkSectionDataLike): boolean {
  *
  * Fast path: prismarine-chunk ChunkColumn exposes sections whose data containers have a
  * numeric get(index) using the same y/z/x index layout as the snapshot, so non-empty
- * sections can be copied directly without allocating a Vec3 per block. Fakes/columns
- * without sections fall back to ColumnLike#getBlockStateId with a reused Vec3 and world
- * coordinates (the original ColumnLike contract used by test fakes).
+ * sections can be copied directly without allocating a Vec3 per block. Columns without
+ * sections fall back to ColumnLike#getBlockStateId with a reused Vec3 carrying chunk-local
+ * x/z (0..15) and absolute y, matching prismarine-world's posInChunk masking; test fakes
+ * translate local coordinates back to world coordinates.
  *
  * A capture is reused for the rest of the current synchronous turn for the same bot and
  * chunk: wireBotEvents captures once for GameEventHandler, whose events synchronously reach
@@ -136,8 +137,6 @@ function captureChunkUncached (bot: Bot, chunkX: number, chunkZ: number): ChunkS
     return { chunkX, chunkZ, minY, height, states }
   }
 
-  const baseX = chunkX * 16
-  const baseZ = chunkZ * 16
   const pos = new Vec3(0, 0, 0)
   let index = 0
   for (let y = 0; y < height; y++) {

@@ -148,6 +148,20 @@ describe('MineflayerPlayerController', () => {
     expect(typeof packet.sequence).toBe('number')
   })
 
+  it('stops the hand loop for empty hands unless the other hand holds an item', () => {
+    const hit = new BlockHitResult(new Vec3(5.5, 65, 5.25), Direction.UP, new BlockPos(5, 64, 5), false, false)
+    const empty = { type: 0, name: 'air', count: 0, isEmpty: () => true, enchantments: [] }
+    const air = setup({ heldItem: empty })
+    // both hands empty: SUCCESS after the single block_place (no second block_place via off hand)
+    expect(air.controller.processRightClickBlock(air.player, air.host.world(), 'main_hand', hit)).toBe('SUCCESS')
+    expect(air.written.filter(w => w.name === 'block_place')).toHaveLength(1)
+
+    // empty main hand + off-hand item: PASS so BlockPlaceHelper reaches the off-hand interaction
+    const withOffhand = setup({ heldItem: empty })
+    const withItem = { ...withOffhand.player, getInventory: () => ({ selected: 0, offhand: [{ type: DIAMOND_PICKAXE, name: 'diamond_pickaxe', count: 1, isEmpty: () => false }] }) } as unknown as PlayerLike
+    expect(withOffhand.controller.processRightClickBlock(withItem, withOffhand.host.world(), 'main_hand', hit)).toBe('PASS')
+  })
+
   it('sends use_item with notchian rotation from the player', () => {
     const { controller, written, player, host } = setup()
     expect(controller.processRightClick(player, host.world(), 'main_hand')).toBe('SUCCESS')

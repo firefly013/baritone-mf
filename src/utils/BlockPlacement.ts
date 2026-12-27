@@ -406,15 +406,23 @@ function isSignalSourceState (state: BlockState): boolean {
 // individual block names from Blocks.<clinit>.
 const REDSTONE_NON_CONDUCTORS: ReadonlySet<string> = new Set([
   'glass', 'tinted_glass', 'piston', 'sticky_piston', 'moving_piston', 'tnt', 'ice',
-  'frosted_ice', 'soul_sand', 'glowstone', 'beacon', 'redstone_block', 'sea_lantern',
+  'frosted_ice', 'glowstone', 'beacon', 'redstone_block', 'sea_lantern',
   'chorus_flower', 'observer', 'bamboo', 'scaffolding', 'powder_snow', 'pointed_dripstone',
-  'mud'
+  // Blocks.<clinit> registers trial_spawner and vault with isRedstoneConductor(Blocks::never)
+  'trial_spawner', 'vault'
+])
+
+// Blocks.<clinit> registers soul_sand and mud with isRedstoneConductor(Blocks::always): they
+// conduct even though their collision shape is not a full block.
+const REDSTONE_ALWAYS_CONDUCTORS: ReadonlySet<string> = new Set([
+  'soul_sand', 'mud'
 ])
 
 /** BlockState#isRedstoneConductor: default isCollisionShapeFullBlock with the properties overrides. */
 function isRedstoneConductor (state: BlockState): boolean {
-  if (!isCollisionShapeFullBlock(state)) return false
   const name = state.getName()
+  if (REDSTONE_ALWAYS_CONDUCTORS.has(name)) return true
+  if (!isCollisionShapeFullBlock(state)) return false
   if (isLeavesName(name) || name.endsWith('_stained_glass') ||
     name === 'copper_grate' || name.endsWith('_copper_grate') ||
     name === 'copper_bulb' || name.endsWith('_copper_bulb')) {

@@ -55,11 +55,11 @@ export class ExampleBaritoneControl extends Behavior {
   }
 
   runCommand (msg: string): boolean {
-    if (msg.trim() === 'damn') {
+    if (msg.trim().toLowerCase() === 'damn') {
       this.baritone.logDirect('daniel')
       return false
     }
-    if (msg.trim() === 'orderpizza') {
+    if (msg.trim().toLowerCase() === 'orderpizza') {
       // Upstream opens a desktop URI here; there is no URI opener in the headless port.
       return false
     }

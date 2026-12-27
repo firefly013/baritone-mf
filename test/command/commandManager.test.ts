@@ -506,15 +506,14 @@ describe('CommandManager registration and dispatch', () => {
     }
   })
 
-  it('reports unknown commands and returns null', () => {
+  it('silently returns null for unknown commands (upstream CommandManager#execute)', () => {
     const { host, manager } = setup()
     expect(manager.execute('unknown')).toBe(null)
-    expect(texts(host)).toEqual(['Command not found: unknown'])
-    expect(host.logs[0]?.color).toBe(ChatFormatting.GRAY)
+    expect(texts(host)).toEqual([])
 
     expect(manager.execute('')).toBe(null)
     expect(manager.execute('   ')).toBe(null)
-    expect(texts(host)).toHaveLength(1)
+    expect(texts(host)).toEqual([])
   })
 
   it('accepts the configured chat prefix on the programmatic entry points', () => {
@@ -527,8 +526,9 @@ describe('CommandManager registration and dispatch', () => {
     expect(manager.executeArgs(['#goto', '~', '~', '~'])).toBeInstanceOf(GotoCommand)
     expect(host.customGoalProcess.setGoalAndPathCalls).toEqual([new GoalBlock(10, 64, -3)])
 
+    const logsBefore = host.logs.length
     expect(manager.execute('#nope')).toBe(null)
-    expect(texts(host)).toContain('Command not found: nope')
+    expect(host.logs.length).toBe(logsBefore)
 
     host.settings().prefix.value = '!'
     host.customGoalProcess.setGoalAndPathCalls = []
@@ -1268,6 +1268,25 @@ describe('ExampleBaritoneControl', () => {
     control.onSendChatMessage(value)
     expect(value.isCancelled()).toBe(true)
     expect(host.settingsState.allowParkour.value).toBe(false)
+  })
+
+  it('leaves unknown plain chat untouched without logging and reports an unknown #command once', () => {
+    const { host } = setup()
+    const control = new ExampleBaritoneControl(host)
+    const plain = new ChatEvent('hello world')
+    control.onSendChatMessage(plain)
+    expect(plain.isCancelled()).toBe(false)
+    expect(texts(host)).toEqual([])
+
+    const prefixed = new ChatEvent('#nope')
+    control.onSendChatMessage(prefixed)
+    expect(prefixed.isCancelled()).toBe(true)
+    expect(texts(host)).toEqual(['Command not found: nope'])
+
+    const upperDamn = new ChatEvent('DAMN')
+    control.onSendChatMessage(upperDamn)
+    expect(upperDamn.isCancelled()).toBe(false)
+    expect(texts(host).slice(-1)).toEqual(['daniel'])
   })
 
   it('leaves plain chat untouched when prefix and chat control are disabled', () => {

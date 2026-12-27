@@ -332,6 +332,23 @@ export class MineflayerPlayerController implements IPlayerController {
     // Mineflayer has no client-side item predicate to predict useOn here, so report PASS (not
     // consumed) and let the follow-up use_item run; BlockItem#use is a no-op, and items that
     // only act through use_item (water bucket, empty bucket, pearls, etc.) now work.
+    const inventory = player.getInventory?.()
+    const held = hand === 'main_hand'
+      ? player.getItemInHand?.() ?? null
+      : inventory?.offhand?.[0] ?? null
+    const heldEmpty = held === null || held.isEmpty()
+    if (heldEmpty) {
+      // Vanilla clients predict useWithoutItem locally and stop the hand loop on SUCCESS; with
+      // no client-side block prediction here, an empty hand that continues to the off hand would
+      // send a second block_place and toggle doors/buttons/trapdoors twice. Stop the loop unless
+      // the other hand holds an item that may act on use (e.g. an off-hand water bucket).
+      const otherHandItem = hand === 'main_hand'
+        ? inventory?.offhand?.[0] ?? null
+        : player.getItemInHand?.() ?? null
+      if (otherHandItem === null || otherHandItem.isEmpty()) {
+        return 'SUCCESS'
+      }
+    }
     return 'PASS'
   }
 

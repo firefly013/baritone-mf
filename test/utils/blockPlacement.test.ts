@@ -312,6 +312,28 @@ describe('BlockPlacement redstone wire', () => {
     const blockedState = place('redstone', blockedUp, Direction.UP).state
     expect(blockedState?.getValue('east')).toBe('none')
   })
+
+  it('respects vanilla isRedstoneConductor overrides for soul_sand, mud, trial_spawner and vault', () => {
+    for (const conductor of ['soul_sand', 'mud']) {
+      const world = solidFloorWorld()
+      // a connected north wire avoids the isolated-wire cross fallback that fills every side
+      world.set(0, 64, -1, 'redstone_wire')
+      world.set(1, 64, 0, conductor)
+      world.set(1, 63, 0, 'redstone_wire')
+      const placed = place('redstone', world, Direction.UP).state
+      expect(placed?.getValue('north')).toBe('side')
+      expect(placed?.getValue('east')).toBe('none')
+    }
+    for (const nonConductor of ['trial_spawner', 'vault']) {
+      const world = solidFloorWorld()
+      world.set(0, 64, -1, 'redstone_wire')
+      world.set(1, 64, 0, nonConductor)
+      world.set(1, 63, 0, 'redstone_wire')
+      const placed = place('redstone', world, Direction.UP).state
+      expect(placed?.getValue('north')).toBe('side')
+      expect(placed?.getValue('east')).toBe('side')
+    }
+  })
 })
 
 describe('BlockPlacement BlockItem probe', () => {

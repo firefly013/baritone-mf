@@ -681,10 +681,14 @@ describe('phase 1 E2E scenarios (real 1.21.4 server)', () => {
 
       const waterSeen = new Set<string>()
       const bucketStates = new Set<string>()
+      const initialHealth = session.bot.health
+      let minHealth = initialHealth
+      expect(initialHealth).toBe(20)
       let observing = true
       session.baritone.getGameEventHandler().registerEventListener({
         onTick: () => {
           if (!observing) return
+          minHealth = Math.min(minHealth, session.bot.health)
           const wb = countItem(session.bot, 'water_bucket')
           const bu = countItem(session.bot, 'bucket')
           bucketStates.add(`wb${wb}/bu${bu}`)
@@ -707,7 +711,9 @@ describe('phase 1 E2E scenarios (real 1.21.4 server)', () => {
       })
       observing = false
       assertAtGoal(session, arena.goal, 'scenario 13 water bucket drop')
-      expect(session.bot.health).toBeGreaterThan(0)
+      // landing damage avoided: full health throughout the drop (no fall damage ticks)
+      expect(minHealth).toBe(20)
+      expect(session.bot.health).toBe(20)
       expect(minSampleY(session, mark)).toBeGreaterThanOrEqual(95 - 1e-6)
 
       // Water block observed at/around the landing column during the drop (the drop starts at

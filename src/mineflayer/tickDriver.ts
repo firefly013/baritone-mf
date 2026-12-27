@@ -91,11 +91,38 @@ export function installTickDriver (
   const gameEventHandler = baritone.getGameEventHandler()
   // MixinClientPlayerEntity#isKeyDown: vanilla's sprint-key check asks Baritone; while a path is
   // executing, PathingBehavior answers with PathExecutor#isSprinting, else the real key applies.
-  extension.setSprintKeyOverride(() => {
+  const querySprintState = (): boolean | null => {
     const event = new SprintStateEvent()
     gameEventHandler.onPlayerSprintState?.(event)
     return event.getState()
-  })
+  }
+  extension.setSprintKeyOverride(querySprintState)
+  // Vanilla LocalPlayer sends start_sprinting/stop_sprinting from its sprint key state; mineflayer
+  // only writes those entity_action packets from bot.setControlState('sprint', ...). Mirror the
+  // effective sprint state into the bot control state so the server sees the sprinting player.
+  let driverOwnsSprint = false
+  const syncSprintControl = (): void => {
+    const desired = querySprintState()
+    const setControl = (bot as unknown as { setControlState?: (c: string, s: boolean) => void }).setControlState
+    const getControl = (bot as unknown as { getControlState?: (c: string) => boolean }).getControlState
+    if (desired === null) {
+      if (driverOwnsSprint) {
+        driverOwnsSprint = false
+        if (typeof getControl === 'function' && getControl.call(bot, 'sprint') === true) {
+          setControl?.call(bot, 'sprint', false)
+        }
+      }
+      return
+    }
+    driverOwnsSprint = true
+    if (typeof getControl === 'function') {
+      if (getControl.call(bot, 'sprint') !== desired) {
+        setControl?.call(bot, 'sprint', desired)
+      }
+    } else {
+      setControl?.call(bot, 'sprint', desired)
+    }
+  }
   const lookBehavior = baritone.getLookBehavior()
   lookBehavior.attachPhysicsExtension?.(extension)
   const inputOverrideHandler = baritone.getInputOverrideHandler() as {
@@ -163,6 +190,7 @@ export function installTickDriver (
     gameEventHandler.onTick.call(gameEventHandler, tickEvent)
     guardedPreTick()
     guardedPostTick()
+    syncSprintControl()
     // Forced controls changed during the dispatch (e.g. sneak); refresh pose/eye height so the
     // rest of this tick's ray traces match the control state sent to the server.
     extension.syncEntityPoseFromControls()

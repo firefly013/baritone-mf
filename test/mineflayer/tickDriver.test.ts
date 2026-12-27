@@ -163,8 +163,16 @@ function createHarness () {
   }
   bot.physics = { simulatePlayer: vi.fn((state: any) => state) }
   bot.look = vi.fn()
+  const controlCalls: string[] = []
+  bot.controlState = {}
+  bot.getControlState = (control: string) => bot.controlState[control] === true
+  bot.setControlState = vi.fn((control: string, state: boolean) => {
+    bot.controlState[control] = state
+    controlCalls.push(`${control}:${state}`)
+  })
   return {
     events,
+    controlCalls,
     settings,
     gameEventHandler,
     lookBehavior,
@@ -267,6 +275,37 @@ describe('installTickDriver', () => {
     h.bot.physics.simulatePlayer(manualState, createFakeWorld())
     expect(manualState.isSprinting).toBe(true)
     expect(h.bot.entity.isSprinting).toBe(true)
+
+    handle.uninstall()
+  })
+
+  it('mirrors the effective sprint state into bot control state so mineflayer sends entity_action packets', () => {
+    const h = createHarness()
+    const handle = installTickDriver(h.baritone as any, h.bot)
+
+    expect(h.controlCalls).toEqual([])
+    h.setSprinting(true)
+    h.bot.emit('physicsTick')
+    expect(h.bot.controlState.sprint).toBe(true)
+    expect(h.controlCalls).toEqual(['sprint:true'])
+
+    // Still sprinting: no duplicate start_sprinting packet.
+    h.bot.emit('physicsTick')
+    expect(h.controlCalls).toEqual(['sprint:true'])
+
+    h.setSprinting(false)
+    h.bot.emit('physicsTick')
+    expect(h.bot.controlState.sprint).toBe(false)
+    expect(h.controlCalls).toEqual(['sprint:true', 'sprint:false'])
+
+    // Sprint set by the driver is released when pathing stops (event.state null).
+    h.setSprinting(true)
+    h.bot.emit('physicsTick')
+    expect(h.controlCalls).toEqual(['sprint:true', 'sprint:false', 'sprint:true'])
+    h.setPathing(false)
+    h.bot.emit('physicsTick')
+    expect(h.bot.controlState.sprint).toBe(false)
+    expect(h.controlCalls).toEqual(['sprint:true', 'sprint:false', 'sprint:true', 'sprint:false'])
 
     handle.uninstall()
   })
