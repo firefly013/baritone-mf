@@ -12,10 +12,16 @@
 //   updateSwimming (baritone MixinEntity.allowSwimStart redirects isUnderWater there),
 //   Player.updatePlayerPose / getBaseDimensions (POSE_DIMENSIONS eye heights 0.4 / 1.27 / 1.62),
 //   Player.travel (swim pitch pull, SWIM_PULL 0.06 / SWIM_PULL_STEEP 0.085 / SWIM_STEEP_LOOK -0.2),
-//   LivingEntity.travel water branch (horizontal inertia 0.9 sprinting / 0.8 walking,
-//   waterMovementEfficiency) and applyFluidMovingSpeed (no gravity while sprinting),
-//   LivingEntity.tickMovement jump-in-fluid (jumpFromGround 0.42 / swimUpward 0.04 / jumping
-//   cooldown), and Baritone Movement.java's waterline constants.
+//   LivingEntity.travel water branch (horizontal inertia 0.9f sprinting / 0.8f walking,
+//   water_movement_efficiency attribute from Depth Strider 0.33333334f/level, movement_speed
+//   attribute for acceleration, dolphins grace 0.96f) and applyFluidMovingSpeed /
+//   getFluidFallingAdjustedMovement (no gravity while sprinting; slow falling 0.01f gravity and
+//   the -0.003 clamp band), LivingEntity.tickMovement jump-in-fluid (jumpFromGround 0.42 /
+//   swimUpward 0.04 / jumping cooldown), and Baritone Movement.java's waterline constants.
+//   Known residual ordering gap: vanilla baseTick applies the fluid current push and zeroes
+//   |velocity| < 0.003 before tickMovement, while the extension pre-applies the jump/swim-pull
+//   deltas before prismarine's simulatePlayer runs its push/threshold; horizontal water flow is
+//   unaffected (additive), vertical flow and sub-0.003 pre-step values can differ.
 
 import { Vec3 } from 'vec3'
 import registryFactory from 'prismarine-registry'
@@ -104,6 +110,7 @@ interface EntityLike {
   lavaHeight?: number
   fluidHeight?: { water: number; lava: number }
   vehicle?: unknown
+  attributes?: Record<string, unknown>
 }
 
 export interface PhysicsBotLike {
@@ -124,6 +131,7 @@ export interface PhysicsBotLike {
     sneak?: boolean
   }
   vehicle?: unknown
+  inventory?: { slots?: unknown[] }
 }
 
 interface PhysicsStateLike {
@@ -158,12 +166,16 @@ interface PhysicsStateLike {
   slowFalling?: number
   dolphinsGrace?: number
   depthStrider?: number
+  attributes?: unknown
+  speed?: number
+  slowness?: number
   [key: string]: unknown
 }
 
 const DEG_TO_RAD = Math.PI / 180
 const RAD_TO_DEG = 180 / Math.PI
 const TWO_PI = Math.PI * 2
+const F32 = Math.fround
 
 function euclideanMod (value: number, mod: number): number {
   const result = value % mod
@@ -201,6 +213,7 @@ function dimensionsForPose (pose: string): { width: number; height: number; eyeH
 
 interface FluidIds {
   water: number
+  flowingWater: number
   lava: number
   waterMinStateId: number
   lavaMinStateId: number
@@ -223,6 +236,7 @@ function getFluidIds (): FluidIds {
     }
     cachedFluidIds = {
       water: registry.blocksByName.water?.id ?? 35,
+      flowingWater: registry.blocksByName.flowing_water?.id ?? -1,
       lava: registry.blocksByName.lava?.id ?? 36,
       waterMinStateId: registry.blocksByName.water?.minStateId ?? 86,
       lavaMinStateId: registry.blocksByName.lava?.minStateId ?? 102,
@@ -375,22 +389,61 @@ function isEyeSubmergedInWater (world: WorldLike, pos: VecLike, eyeHeight: numbe
   return surface > eyeY
 }
 
+const FLOAT_0_5 = F32(0.5)
+const FLOAT_0_42 = F32(0.42)
+
+function isHoneyBlock (block: BlockLike | null | undefined): boolean {
+  if (block === null || block === undefined) return false
+  if (typeof block.type === 'number' && block.type === getFluidIds().honey) return true
+  return block.name === 'honey_block'
+}
+
 /**
- * LivingEntity.jumpFromGround (as implemented by prismarine-physics before its water override):
- * 0.42 blocks/tick, halved-velocity multiplier on honey (0.4), jump boost effect, sprint impulse.
+ * BlockBehaviour#getJumpFactor for the blocks with a non-default factor in 1.21.4: only
+ * honey_block (0.5f, set via properties .c(0.5f)). Entity.jumpPowerScale checks the block at
+ * the entity position first and falls back to the block 0.500001 below (BlockPos.containing(y -
+ * 0.500001)).
  */
-function applyGroundJump (state: PhysicsStateLike, world: WorldLike, hasWorld: boolean): void {
-  let honey = false
-  if (hasWorld) {
-    const pos = state.pos
-    const blockBelow = world.getBlock(new Vec3(Math.floor(pos.x), Math.floor(pos.y) - 0.5, Math.floor(pos.z)))
-    honey = blockBelow !== null && blockBelow !== undefined && blockBelow.type === getFluidIds().honey
-  }
-  state.vel.y = Math.fround(0.42) * (honey ? 0.4 : 1)
-  const jumpBoost = Number(state.jumpBoost ?? 0)
-  if (jumpBoost > 0) {
-    state.vel.y += 0.1 * jumpBoost
-  }
+function jumpFactorAt (world: WorldLike, pos: VecLike): number {
+  const feet = world.getBlock(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)))
+  if (isHoneyBlock(feet)) return FLOAT_0_5
+  const below = world.getBlock(new Vec3(
+    Math.floor(pos.x),
+    Math.floor(pos.y - F32(0.500001)),
+    Math.floor(pos.z)
+  ))
+  return isHoneyBlock(below) ? FLOAT_0_5 : 1
+}
+
+function resolveJumpStrength (state: PhysicsStateLike, bot: PhysicsBotLike): number {
+  const attributes = state.attributes ?? bot.entity.attributes
+  const attr = findAttribute(attributes, 'jump_strength')
+  const base = attr === undefined
+    ? FLOAT_0_42
+    : finiteNumber(attr.value) ?? finiteNumber(attr.base) ?? FLOAT_0_42
+  const value = applyAttributeModifiers(base, parseAttributeModifiers(attr))
+  return Math.min(32, Math.max(0, value))
+}
+
+/**
+ * LivingEntity.jumpFromGround (1.21.4): jump velocity = float(jump_strength attribute) *
+ * jump factor + 0.1f * jump-boost amplifier(+1), taking the max with existing upward velocity;
+ * sprinting adds a 0.2 horizontal impulse along the look direction. Prismarine-physics 1.11
+ * hardcodes 0.42, uses honey's 0.4 speed factor as its jump factor, and ignores the attribute.
+ */
+function applyGroundJump (
+  state: PhysicsStateLike,
+  world: WorldLike,
+  hasWorld: boolean,
+  bot: PhysicsBotLike
+): void {
+  const jumpFactor = hasWorld ? jumpFactorAt(world, state.pos) : 1
+  const jumpStrength = F32(resolveJumpStrength(state, bot))
+  let jumpPower = F32(jumpStrength * jumpFactor)
+  const jumpBoost = finiteNumber(state.jumpBoost) ?? 0
+  if (jumpBoost > 0) jumpPower = F32(jumpPower + F32(F32(0.1) * jumpBoost))
+  if (jumpPower <= 1e-5) return
+  state.vel.y = Math.max(jumpPower, state.vel.y)
   if (state.isSprinting) {
     const yaw = Math.PI - state.yaw
     state.vel.x -= Math.sin(yaw) * 0.2
@@ -465,10 +518,8 @@ function collidesWithPose (world: WorldLike, pos: VecLike, pose: string): boolea
 
 /**
  * Player.updatePlayerPose (vanilla 1.21.4): SWIMMING/FALL_FLYING have 0.6x0.6 hitbox and 0.4 eye
- * height, CROUCHING 1.5 height / 1.27 eye height, STANDING 1.8 / 1.62.
- * Note: pose eye heights/fields are exact; prismarine's collision box swap only distinguishes
- * swimming/fall-flying (0.6) from standing/crouching (1.8), so crouching's 1.5 collision box is
- * not applied to movement.
+ * height, CROUCHING 1.5 height / 1.27 eye height, STANDING 1.8 / 1.62. simulatePlayer swaps
+ * prismarine's playerHeight/playerHalfWidth to match the pose (0.6 / 1.5 / 1.8).
  */
 function updatePose (
   world: WorldLike,
@@ -502,6 +553,380 @@ function updatePose (
     }
   }
   return pose
+}
+
+// --- 1.21.4 attributes / enchantments used by LivingEntity.travel ---------------------------
+// Float literals in the vanilla source are kept at float32 precision (Math.fround) wherever
+// Java performs float arithmetic, because these values feed the per-tick movement integration.
+
+const FLOAT_0_8 = F32(0.8)
+const FLOAT_0_9 = F32(0.9)
+const FLOAT_0_96 = F32(0.96)
+const FLOAT_0_02 = F32(0.02)
+const FLOAT_0_54600006 = F32(0.54600006)
+const FLOAT_0_1 = F32(0.1)
+const FLOAT_0_2 = F32(0.2)
+const FLOAT_0_3 = F32(0.3)
+const FLOAT_NEG_0_15 = F32(-0.15)
+const FLOAT_DEPTH_STRIDER_STEP = F32(0.33333334)
+const SPRINTING_UUID = '662a6b8d-da3e-4c1c-8813-96ea6097278d'
+const FALLING_BAND_LEGACY = 0.005
+const FALLING_BAND_HALF = 0.003
+const FALLING_CLAMPED_Y = -0.003
+
+interface ParsedAttributeModifier {
+  id: string
+  operation: number
+  amount: number
+}
+
+interface AttributeInstanceLike {
+  value?: unknown
+  base?: unknown
+  modifiers?: unknown
+}
+
+function attributeLeafName (key: string): string {
+  const normalized = key.toLowerCase()
+  const separator = Math.max(normalized.lastIndexOf(':'), normalized.lastIndexOf('.'))
+  return separator === -1 ? normalized : normalized.slice(separator + 1)
+}
+
+function findAttribute (attributes: unknown, leafName: string): AttributeInstanceLike | undefined {
+  if (attributes === null || attributes === undefined || typeof attributes !== 'object') return undefined
+  for (const [key, value] of Object.entries(attributes as Record<string, unknown>)) {
+    if (attributeLeafName(key) === leafName && value !== null && typeof value === 'object') {
+      return value as AttributeInstanceLike
+    }
+  }
+  return undefined
+}
+
+function finiteNumber (value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function parseAttributeModifiers (attr: AttributeInstanceLike | undefined): ParsedAttributeModifier[] {
+  if (attr === undefined || !Array.isArray(attr.modifiers)) return []
+  const out: ParsedAttributeModifier[] = []
+  for (const raw of attr.modifiers as unknown[]) {
+    if (raw === null || raw === undefined || typeof raw !== 'object') continue
+    const record = raw as Record<string, unknown>
+    const operation = finiteNumber(record.operation)
+    const amount = finiteNumber(record.amount)
+    if (operation === undefined || amount === undefined) continue
+    const rawId = record.uuid ?? record.id
+    out.push({ id: typeof rawId === 'string' ? rawId.toLowerCase() : '', operation, amount })
+  }
+  return out
+}
+
+/** AttributeInstance.getValue: add_value, add_multiplied_base, then add_multiplied_total. */
+function applyAttributeModifiers (base: number, modifiers: ParsedAttributeModifier[]): number {
+  let x = base
+  for (const modifier of modifiers) {
+    if (modifier.operation === 0) x += modifier.amount
+  }
+  let y = x
+  for (const modifier of modifiers) {
+    if (modifier.operation === 1) y += x * modifier.amount
+  }
+  for (const modifier of modifiers) {
+    if (modifier.operation === 2) y *= 1 + modifier.amount
+  }
+  return y
+}
+
+/**
+ * Player.fp() / getAttributeValue(MOVEMENT_SPEED). The local client maintains the sprinting
+ * attribute modifier itself (LivingEntity.setSprinting); Speed/Slowness are applied locally from
+ * the active effects as add_multiplied_total modifiers (MobEffects attribute templates).
+ */
+function resolveMovementSpeed (state: PhysicsStateLike, bot: PhysicsBotLike, isSprinting: boolean): number {
+  const attributes = state.attributes ?? bot.entity.attributes
+  const attr = findAttribute(attributes, 'movement_speed')
+  const base = attr === undefined
+    ? FLOAT_0_1
+    : finiteNumber(attr.value) ?? finiteNumber(attr.base) ?? FLOAT_0_1
+  const modifiers: ParsedAttributeModifier[] = []
+  for (const modifier of parseAttributeModifiers(attr)) {
+    if (modifier.id.includes('sprinting') ||
+        modifier.id.includes(SPRINTING_UUID) ||
+        modifier.id.includes('effect.speed') ||
+        modifier.id.includes('effect.slowness')) {
+      continue
+    }
+    modifiers.push(modifier)
+  }
+  if (isSprinting) modifiers.push({ id: SPRINTING_UUID, operation: 2, amount: FLOAT_0_3 })
+  const speedLevel = finiteNumber(state.speed) ?? 0
+  if (speedLevel > 0) modifiers.push({ id: 'effect.speed', operation: 2, amount: FLOAT_0_2 * speedLevel })
+  const slownessLevel = finiteNumber(state.slowness) ?? 0
+  if (slownessLevel > 0) modifiers.push({ id: 'effect.slowness', operation: 2, amount: FLOAT_NEG_0_15 * slownessLevel })
+  const value = applyAttributeModifiers(base, modifiers)
+  return Math.min(1024, Math.max(0, value))
+}
+
+let cachedDepthStriderEnchantId: number | null | undefined
+
+function depthStriderEnchantmentId (): number | null {
+  if (cachedDepthStriderEnchantId === undefined) {
+    const registry = registryFactory('1.21.4') as unknown as {
+      enchantmentsByName?: Record<string, { id?: number } | undefined>
+    }
+    cachedDepthStriderEnchantId = registry.enchantmentsByName?.depth_strider?.id ?? null
+  }
+  return cachedDepthStriderEnchantId
+}
+
+function collectEnchantmentEntries (value: unknown, out: Record<string, unknown>[], depth = 0): void {
+  if (value === null || value === undefined || depth > 4) return
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item === null || item === undefined || typeof item !== 'object') continue
+      const record = item as Record<string, unknown>
+      if ('name' in record || 'id' in record || 'lvl' in record || 'level' in record) {
+        out.push(record)
+      }
+      for (const key of ['enchantments', 'Enchantments', 'ench', 'stored_enchantments', 'StoredEnchantments']) {
+        if (key in record) collectEnchantmentEntries(record[key], out, depth + 1)
+      }
+    }
+    return
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    for (const key of ['enchantments', 'Enchantments', 'ench', 'stored_enchantments', 'StoredEnchantments']) {
+      if (key in record) collectEnchantmentEntries(record[key], out, depth + 1)
+    }
+  }
+}
+
+function depthStriderLevelFromItem (item: unknown): number {
+  if (item === null || item === undefined || typeof item !== 'object') return 0
+  const record = item as Record<string, unknown>
+  const candidates: unknown[] = []
+  try {
+    // prismarine-item defines enchants as a getter that can throw for unknown item shapes.
+    if (record.enchants !== undefined) candidates.push(record.enchants)
+  } catch {
+    // Unreadable enchants getter; componentMap/nbt fallbacks below still apply.
+  }
+  try {
+    const componentMap = record.componentMap
+    if (componentMap !== null && componentMap !== undefined &&
+        typeof (componentMap as { get?: unknown }).get === 'function') {
+      const component = (componentMap as { get(key: string): unknown }).get('enchantments') as { data?: unknown } | undefined
+      if (component?.data !== undefined) candidates.push(component.data)
+    }
+  } catch {
+    // Unreadable component map; other sources still apply.
+  }
+  if (Array.isArray(record.components)) {
+    for (const component of record.components) {
+      if (component === null || component === undefined || typeof component !== 'object') continue
+      if ((component as { type?: unknown }).type === 'enchantments') {
+        candidates.push((component as { data?: unknown }).data)
+      }
+    }
+  }
+  try {
+    if (record.enchantments !== undefined) candidates.push(record.enchantments)
+  } catch {
+    // Unreadable enchantments getter.
+  }
+  const entries: Record<string, unknown>[] = []
+  for (const candidate of candidates) collectEnchantmentEntries(candidate, entries)
+  let maxLevel = 0
+  const enchantId = depthStriderEnchantmentId()
+  for (const entry of entries) {
+    const rawName = typeof entry.name === 'string'
+      ? entry.name
+      : typeof entry.id === 'string'
+        ? entry.id
+        : undefined
+    const matches = rawName !== undefined
+      ? rawName.toLowerCase().includes('depth_strider')
+      : (typeof entry.id === 'number' && enchantId !== null && entry.id === enchantId)
+    if (!matches) continue
+    const level = finiteNumber(entry.level) ?? finiteNumber(entry.lvl)
+    if (level !== undefined && level > maxLevel) maxLevel = level
+  }
+  return maxLevel
+}
+
+function depthStriderLevelFromBot (bot: PhysicsBotLike): number | null {
+  const slots = bot.inventory?.slots
+  if (!Array.isArray(slots)) return null
+  const boots = slots[8]
+  if (boots === null || boots === undefined) return 0
+  return depthStriderLevelFromItem(boots)
+}
+
+/**
+ * LivingEntity.travel water branch h value: (float) getAttributeValue(WATER_MOVEMENT_EFFICIENCY).
+ * Depth Strider (1.21.4 data) adds a linear add_value modifier: base 0.33333334 per level above
+ * first; the attribute range clamps to [0, 1]. Mineflayer's own PlayerState reads legacy boots.nbt,
+ * which is null for 1.21.4 component items, so read the boots enchants / component map directly.
+ */
+function resolveWaterMovementEfficiency (state: PhysicsStateLike, bot: PhysicsBotLike): number {
+  const attributes = state.attributes ?? bot.entity.attributes
+  const attr = findAttribute(attributes, 'water_movement_efficiency')
+  const base = attr === undefined
+    ? 0
+    : finiteNumber(attr.value) ?? finiteNumber(attr.base) ?? 0
+  const modifiers = parseAttributeModifiers(attr)
+  let hasDepthStriderModifier = false
+  for (const modifier of modifiers) {
+    if (modifier.id.includes('depth_strider')) hasDepthStriderModifier = true
+  }
+  let level = 0
+  const stateLevel = finiteNumber(state.depthStrider) ?? 0
+  if (stateLevel > 0) level = Math.max(level, stateLevel)
+  const bootsLevel = depthStriderLevelFromBot(bot)
+  if (bootsLevel !== null && bootsLevel > 0) level = Math.max(level, bootsLevel)
+  if (!hasDepthStriderModifier && level > 0) {
+    const amount = F32(FLOAT_DEPTH_STRIDER_STEP + F32(FLOAT_DEPTH_STRIDER_STEP * F32(level - 1)))
+    modifiers.push({ id: 'minecraft:enchantment.depth_strider', operation: 0, amount })
+  }
+  const value = applyAttributeModifiers(base, modifiers)
+  return F32(Math.min(1, Math.max(0, value)))
+}
+
+function resolveGravity (state: PhysicsStateLike, bot: PhysicsBotLike): number {
+  const attributes = state.attributes ?? bot.entity.attributes
+  const attr = findAttribute(attributes, 'gravity')
+  if (attr === undefined) return 0.08
+  const base = finiteNumber(attr.value) ?? finiteNumber(attr.base) ?? 0.08
+  return Math.min(1, Math.max(-1, applyAttributeModifiers(base, parseAttributeModifiers(attr))))
+}
+
+interface VanillaWaterTravelParams {
+  drag: number
+  acceleration: number
+}
+
+function computeVanillaWaterTravelParams (
+  state: PhysicsStateLike,
+  bot: PhysicsBotLike,
+  isSprinting: boolean,
+  onGround: boolean
+): VanillaWaterTravelParams {
+  let efficiency = resolveWaterMovementEfficiency(state, bot)
+  if (!onGround) efficiency = F32(efficiency * 0.5)
+  let drag = isSprinting ? FLOAT_0_9 : FLOAT_0_8
+  let acceleration = FLOAT_0_02
+  if (efficiency > 0) {
+    drag = F32(drag + F32(F32(FLOAT_0_54600006 - drag) * efficiency))
+    const speedFloat = F32(resolveMovementSpeed(state, bot, isSprinting))
+    acceleration = F32(acceleration + F32(F32(speedFloat - acceleration) * efficiency))
+  }
+  if ((finiteNumber(state.dolphinsGrace) ?? 0) > 0) drag = FLOAT_0_96
+  return { drag, acceleration }
+}
+
+function physicsNumber (physics: unknown, key: string, fallback: number): number {
+  if (physics === null || physics === undefined || typeof physics !== 'object') return fallback
+  const value = (physics as Record<string, unknown>)[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+interface PrismarineWaterProperties {
+  inertia: number
+  acceleration: number
+}
+
+/**
+ * Exact replica of the prismarine-physics 1.11 water-branch blend inputs. The wrapper
+ * temporarily sets physics.waterInertia = 0.8f and physics.liquidAcceleration = 0.02f for the
+ * wrapped call (the same float literals vanilla uses), so the blend base is 0.8f/0.02f.
+ */
+function prismarineWaterProperties (
+  state: PhysicsStateLike,
+  onGround: boolean
+): PrismarineWaterProperties {
+  let inertia = FLOAT_0_8
+  let acceleration = FLOAT_0_02
+  const depthStrider = finiteNumber(state.depthStrider) ?? 0
+  let strider = Math.min(depthStrider, 3)
+  if (!onGround) strider *= 0.5
+  if (strider > 0) {
+    inertia += (0.546 - inertia) * strider / 3
+    acceleration += (0.7 - acceleration) * strider / 3
+  }
+  if ((finiteNumber(state.dolphinsGrace) ?? 0) > 0) inertia = 0.96
+  return { inertia, acceleration }
+}
+
+function prismarineInputDirection (
+  state: PhysicsStateLike,
+  control: NonNullable<PhysicsStateLike['control']>,
+  physics: unknown
+): { x: number; z: number } {
+  let strafe = ((control.right === true ? 1 : 0) - (control.left === true ? 1 : 0)) * 0.98
+  let forward = ((control.forward === true ? 1 : 0) - (control.back === true ? 1 : 0)) * 0.98
+  if (control.sneak === true) {
+    const sneakSpeed = physicsNumber(physics, 'sneakSpeed', 0.3)
+    strafe *= sneakSpeed
+    forward *= sneakSpeed
+  }
+  const length = Math.sqrt(strafe * strafe + forward * forward)
+  if (length < 0.01) return { x: 0, z: 0 }
+  const scale = 1 / Math.max(length, 1)
+  strafe *= scale
+  forward *= scale
+  const yaw = Math.PI - state.yaw
+  const sin = Math.sin(yaw)
+  const cos = Math.cos(yaw)
+  return {
+    x: -(strafe * cos + forward * sin),
+    z: forward * cos - strafe * sin
+  }
+}
+
+function prismarineRenderedDepth (block: BlockLike): number {
+  const ids = getFluidIds()
+  if (typeof block.type === 'number') {
+    if (ids.waterLike.has(block.type)) return 0
+    if (block.isWaterlogged === true) return 0
+    if (block.type !== ids.water && block.type !== ids.flowingWater) return -1
+    const meta = block.metadata ?? 0
+    return meta >= 8 ? 0 : meta
+  }
+  if (block.isWaterlogged === true) return 0
+  return -1
+}
+
+/**
+ * Prismarine-physics 1.11 simulatePlayer water detection: getPlayerBB(pos).contract(0.001, 0.401,
+ * 0.001), getWaterInBB() using block metadata water levels. Used only to predict whether the
+ * wrapped simulatePlayer will enter its water branch, so velocity corrections are applied only to
+ * ticks where prismarine actually integrates the water branch.
+ */
+function prismarineIsInWater (world: WorldLike, pos: VecLike, playerHeight: number): boolean {
+  const halfWidth = 0.3
+  const minX = pos.x - halfWidth + 0.001
+  const maxX = pos.x + halfWidth - 0.001
+  const minY = pos.y + 0.401
+  const maxY = pos.y + playerHeight - 0.401
+  const minZ = pos.z - halfWidth + 0.001
+  const maxZ = pos.z + halfWidth - 0.001
+  const ceilMaxY = Math.ceil(maxY)
+  const cursor = new Vec3(0, 0, 0)
+  for (let y = Math.floor(minY); y <= Math.floor(maxY); y++) {
+    for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z++) {
+      for (let x = Math.floor(minX); x <= Math.floor(maxX); x++) {
+        cursor.set(x, y, z)
+        const block = world.getBlock(cursor)
+        if (block === null || block === undefined || !isWaterBlock(block)) continue
+        const depth = prismarineRenderedDepth(block)
+        if (depth < 0) continue
+        const waterLevel = y + 1 - (depth + 1) / 9
+        if (ceilMaxY >= waterLevel) return true
+      }
+    }
+  }
+  return false
 }
 
 interface BotPhysicsLike {
@@ -759,6 +1184,11 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     }
     const sprinting = computeSprinting(state, control)
     state.isSprinting = sprinting
+    const sneaking = Boolean(control.sneak) ||
+      Boolean(bot.getControlState?.('sneak')) ||
+      Boolean(bot.controlState?.sneak) ||
+      Boolean(entity.isSneaking) ||
+      Boolean(entity.crouching)
 
     const hasVehicle = (entity.vehicle !== undefined && entity.vehicle !== null) || (bot.vehicle !== undefined && bot.vehicle !== null)
     const wasSwimming = Boolean(entity.isSwimming)
@@ -768,8 +1198,10 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       // Entity.updateSwimming: continue while sprinting and touching water
       swimming = sprinting && touchingWater && !hasVehicle
     } else {
-      // MixinEntity.allowSwimStart: Baritone may pretend the eye is under water at the surface
-      const submergedForStart = underwater || (allowSwimStart && sprinting && touchingWater)
+      // Entity.updateSwimming + MixinEntity.allowSwimStart: vanilla requires eye submerged and
+      // touching water (bo() == isUnderWater && isInWater); Baritone may pretend the eye is
+      // under water at the surface while allowSwimming is active.
+      const submergedForStart = (underwater && touchingWater) || (allowSwimStart && sprinting && touchingWater)
       const feetWater = hasWorld ? blockAtFeetIsWater(world, pos) : touchingWater
       swimming = sprinting && submergedForStart && !hasVehicle && feetWater
     }
@@ -782,10 +1214,8 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     //    water, and has no swim pose pitch pull; both are restored here from vanilla 1.21.4.
     const preFlying = Boolean(state.flying)
     const wantsJump = Boolean(control.jump || state.jumpQueued)
-    const inFluid = touchingWater || lavaScan.touching
-    let suppressedJump = false
     let jumpTicksAfter: number | null = null
-    if (wantsJump && !preFlying && inFluid) {
+    if (wantsJump && !preFlying) {
       let cooldown = Number(state.jumpTicks ?? 0)
       if (cooldown > 0) cooldown--
       const g = lavaScan.touching ? lavaScan.height : waterScan.height
@@ -808,17 +1238,23 @@ class PhysicsExtensionImpl implements PhysicsExtension {
         swimUpward = 'water'
       }
       if (groundJump) {
-        applyGroundJump(state, world, hasWorld)
+        applyGroundJump(state, world, hasWorld, bot)
       } else if (swimUpward !== null) {
         // LivingEntity.swimUpward / jumpInLiquid: vel.y += 0.04
         state.vel.y += 0.04
       }
-      // suppress prismarine-physics's water jump boost so it is not added twice
+      // suppress prismarine-physics's own jump handling so it is applied from vanilla once
       state.control = { ...control, jump: false }
       controlChanged = true
       state.jumpQueued = false
-      suppressedJump = true
       jumpTicksAfter = cooldown
+    } else if (wantsJump && preFlying) {
+      // LivingEntity.tickMovement gates jumping on isAffectedByFluids (!flying); prismarine
+      // still applies its jump boost, so suppress it and reset the cooldown like vanilla.
+      state.control = { ...control, jump: false }
+      controlChanged = true
+      state.jumpQueued = false
+      jumpTicksAfter = 0
     }
     if (swimming && touchingWater && !preFlying) {
       // Player.travel: pull vertical velocity toward the look vector's y
@@ -837,22 +1273,52 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     const yAtBranchStart = state.vel.y
     const preOnGround = Boolean(state.onGround)
 
-    // 4. Run prismarine-physics with the vanilla pose collision box. prismarine's moveEntity
-    //    reads physics.playerHalfWidth / physics.playerHeight at call time; Player.updatePose
-    //    gives SWIMMING / FALL_FLYING a 0.6x0.6 box, while standing/crouching stay 1.8 tall
-    //    here (crouching's 1.5 box is not swapped into prismarine's collision; see note below).
     const fallFlyingBox = Boolean(state.elytraFlying) || Boolean(entity.elytraFlying) || previousPose === 'fall_flying'
     const smallPoseBox = swimming || fallFlyingBox
+    const physicsHeight = smallPoseBox ? 0.6 : (sneaking && !preFlying ? 1.5 : 1.8)
+
+    // 4. Vanilla LivingEntity.travel water branch acceleration/drag inputs. prismarine blends
+    //    depth strider with a hardcoded 0.7 acceleration base and 0.8/0.546 doubles, so its
+    //    horizontal impulse and drag differ from 1.21.4 (water_movement_efficiency attribute,
+    //    movement_speed attribute, sprinting 0.9f, float32 arithmetic). We compensate before the
+    //    original call so the moved position integrates the vanilla velocity, then fix the
+    //    post-move drag/gravity below. Only applied when prismarine's own water detection will
+    //    select its water branch.
+    const waterCorrectionEligible = !preFlying && touchingWater
+    let vanillaWaterParams: VanillaWaterTravelParams | null = null
+    let prismarineWaterProps: PrismarineWaterProperties | null = null
+    if (waterCorrectionEligible) {
+      vanillaWaterParams = computeVanillaWaterTravelParams(state, bot, sprinting, preOnGround)
+      prismarineWaterProps = prismarineWaterProperties(state, preOnGround)
+      if (hasWorld && prismarineIsInWater(world, pos, physicsHeight)) {
+        const direction = prismarineInputDirection(state, control, this.botPhysics)
+        const accelerationDelta = vanillaWaterParams.acceleration - prismarineWaterProps.acceleration
+        state.vel.x += accelerationDelta * direction.x
+        state.vel.z += accelerationDelta * direction.z
+      }
+    }
+
+    // 5. Run prismarine-physics with the vanilla pose collision box. prismarine's moveEntity
+    //    reads physics.playerHalfWidth / physics.playerHeight at call time; Player.updatePose
+    //    gives SWIMMING / FALL_FLYING a 0.6x0.6 box and CROUCHING a 0.6x1.5 box.
     const physicsWithDimensions = this.botPhysics as BotPhysicsLike & {
       playerHalfWidth?: number
       playerHeight?: number
+      waterInertia?: number
+      liquidAcceleration?: number
     }
     const hadHalfWidth = Object.prototype.hasOwnProperty.call(physicsWithDimensions, 'playerHalfWidth')
     const hadHeight = Object.prototype.hasOwnProperty.call(physicsWithDimensions, 'playerHeight')
+    const hadWaterInertia = Object.prototype.hasOwnProperty.call(physicsWithDimensions, 'waterInertia')
+    const hadLiquidAcceleration = Object.prototype.hasOwnProperty.call(physicsWithDimensions, 'liquidAcceleration')
     const savedHalfWidth = physicsWithDimensions.playerHalfWidth
     const savedHeight = physicsWithDimensions.playerHeight
+    const savedWaterInertia = physicsWithDimensions.waterInertia
+    const savedLiquidAcceleration = physicsWithDimensions.liquidAcceleration
     physicsWithDimensions.playerHalfWidth = 0.3
-    physicsWithDimensions.playerHeight = smallPoseBox ? 0.6 : 1.8
+    physicsWithDimensions.playerHeight = physicsHeight
+    physicsWithDimensions.waterInertia = FLOAT_0_8
+    physicsWithDimensions.liquidAcceleration = FLOAT_0_02
     let result: PhysicsStateLike
     try {
       result = this.originalSimulatePlayer.call(this.botPhysics, state, world)
@@ -867,6 +1333,16 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       } else {
         delete physicsWithDimensions.playerHeight
       }
+      if (hadWaterInertia) {
+        physicsWithDimensions.waterInertia = savedWaterInertia
+      } else {
+        delete physicsWithDimensions.waterInertia
+      }
+      if (hadLiquidAcceleration) {
+        physicsWithDimensions.liquidAcceleration = savedLiquidAcceleration
+      } else {
+        delete physicsWithDimensions.liquidAcceleration
+      }
       if (controlChanged && savedControl !== undefined) {
         state.control = savedControl
       }
@@ -878,47 +1354,67 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     postState.lavaHeight = lavaScan.height
     const originalInWater = postState.isInWater === true
 
-    // 5. Vanilla water travel corrections vs prismarine-physics 1.11:
-    //    - Player.travel / LivingEntity.travel: horizontal drag 0.9 while sprinting (vs 0.8)
-    //    - applyFluidMovingSpeed: gravity is skipped entirely while sprinting
-    const tookWaterBranch = !preFlying && (originalInWater || touchingWater)
-    if (tookWaterBranch && postState.isSprinting === true) {
-      const depthStrider = Number(postState.depthStrider ?? 0)
-      const dolphinsGrace = Number(postState.dolphinsGrace ?? 0)
-      let efficiency = Math.min(depthStrider, 3)
-      if (!preOnGround) {
-        efficiency *= 0.5
-      }
-      efficiency = efficiency / 3
-      if (dolphinsGrace <= 0) {
-        // Note: depth-strider's horizontal *acceleration* still uses prismarine's 0.7 blend
-        // approximation rather than vanilla's movement-speed attribute; only the drag factor
-        // difference between prismarine's 0.8 and vanilla's sprinting 0.9 is corrected here.
-        const prismarineDrag = 0.8 + (0.546 - 0.8) * efficiency
-        const vanillaDrag = 0.9 + (0.546 - 0.9) * efficiency
-        const ratio = vanillaDrag / prismarineDrag
-        postState.vel.x *= ratio
-        postState.vel.z *= ratio
-      }
+    // 6. Vanilla water travel corrections vs prismarine-physics 1.11:
+    //    - LivingEntity.travel: float32 horizontal drag / acceleration with
+    //      water_movement_efficiency (depth strider), movement_speed attribute and sprinting 0.9f,
+    //      dolphins grace 0.96f
+    //    - getFluidFallingAdjustedMovement: exact gravity subtraction and slow-falling clamp band
+    //      (-0.003), skipped while sprinting.
+    const waterCorrections = !preFlying && touchingWater && originalInWater
+    if (waterCorrections && vanillaWaterParams !== null && prismarineWaterProps !== null) {
+      const dragRatio = vanillaWaterParams.drag / prismarineWaterProps.inertia
+      postState.vel.x *= dragRatio
+      postState.vel.z *= dragRatio
       // prismarine's out-of-liquid impulse sets an exact 0.3 and must not be shifted
       const outOfLiquidImpulse = postState.isCollidedHorizontally === true && postState.vel.y === 0.3
       if (!outOfLiquidImpulse) {
-        const gravityMultiplier = Number(postState.slowFalling ?? 0) > 0 && yAtBranchStart <= 0 ? 0.125 : 1
-        const gravity = 0.08 * gravityMultiplier
-        // Note: prismarine's applyFluidMovingSpeed clamps a narrow slow-falling band to -0.003;
-        // adding gravity back is exact outside that rare band.
-        postState.vel.y += gravity / 16
+        const slowFalling = (finiteNumber(state.slowFalling) ?? 0) > 0
+        const waterInertia = FLOAT_0_8
+        const waterGravity = physicsNumber(this.botPhysics, 'waterGravity', 0.005)
+        const slowFallingMultiplier = physicsNumber(this.botPhysics, 'slowFalling', 0.125)
+        // prismarine zeroes |vel.y| < 0.003 after the fluid push and before moveEntityWithHeading
+        const prismarineBranchY = Math.abs(yAtBranchStart) < 0.003 ? 0 : yAtBranchStart
+        const prismarineGravityMultiplier = slowFalling && prismarineBranchY <= 0
+          ? slowFallingMultiplier
+          : 1
+        // prismarine-physics 1.11.1 subtracts waterGravity * gravityMultiplier without the
+        // vanilla -0.003 clamp band; some patched/reference builds already clamp to -0.003.
+        // When the engine reports that clamp for the slow-falling band predicted from the start
+        // velocity, use the pre-move velocity directly instead of inverting the clamped result.
+        const slowFallingOver16 = waterGravity * slowFallingMultiplier
+        const expectedClampInputMotionY = prismarineBranchY * FLOAT_0_8
+        const engineReportedClamp = slowFalling &&
+          prismarineBranchY <= 0 &&
+          postState.vel.y === FALLING_CLAMPED_Y &&
+          Math.abs(expectedClampInputMotionY - FALLING_BAND_LEGACY) >= FALLING_BAND_HALF &&
+          Math.abs(expectedClampInputMotionY - slowFallingOver16) < FALLING_BAND_HALF
+        const moveVelocityY = engineReportedClamp
+          ? prismarineBranchY
+          : (postState.vel.y + waterGravity * prismarineGravityMultiplier) / waterInertia
+        const motionY = moveVelocityY * FLOAT_0_8
+        const vanillaFalling = yAtBranchStart <= 0
+        const gravityAttribute = resolveGravity(state, bot)
+        const gravity = slowFalling && vanillaFalling
+          ? Math.min(gravityAttribute, 0.01)
+          : gravityAttribute
+        let finalY = motionY
+        if (postState.isSprinting !== true && gravity !== 0) {
+          const gravityOver16 = gravity / 16
+          if (vanillaFalling &&
+              Math.abs(motionY - FALLING_BAND_LEGACY) >= FALLING_BAND_HALF &&
+              Math.abs(motionY - gravityOver16) < FALLING_BAND_HALF) {
+            finalY = FALLING_CLAMPED_Y
+          } else {
+            finalY = motionY - gravityOver16
+          }
+        }
+        postState.vel.y = finalY
       }
     }
 
-    // 6. Publish vanilla-derived state on bot.entity (prismarine's apply() does not write yaw/
+    // 7. Publish vanilla-derived state on bot.entity (prismarine's apply() does not write yaw/
     //    pitch/isSwimming/pose/eyeHeight/underwater).
     const fallFlying = postState.elytraFlying === true
-    const sneaking = Boolean(control.sneak) ||
-      Boolean(bot.getControlState?.('sneak')) ||
-      Boolean(bot.controlState?.sneak) ||
-      Boolean(entity.isSneaking) ||
-      Boolean(entity.crouching)
     const finalPos = postState.pos ?? pos
     const pose = hasWorld
       ? updatePose(world, finalPos, previousPose, swimming, fallFlying, sneaking, preFlying)

@@ -164,6 +164,23 @@ describe('MineflayerPlayer', () => {
     expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.12)
   })
 
+  it('resolves protocol attribute keys (generic.*) alongside resource names', () => {
+    const bot = makeBot({
+      entity: {
+        attributes: {
+          'generic.movement_speed': { value: 0.1, modifiers: [{ operation: 0, amount: 0.02 }] },
+          'generic.gravity': { value: 0.08, modifiers: [] },
+          'water_movement_efficiency': { value: 0, modifiers: [{ operation: 0, amount: 0.33333334 }] }
+        }
+      }
+    })
+    const player = new MineflayerPlayer(bot)
+    expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.12)
+    expect(player.getAttributeValue('minecraft:gravity')).toBeCloseTo(0.08)
+    expect(player.getAttributeValue('minecraft:water_movement_efficiency')).toBeCloseTo(0.33333334)
+    expect(player.getSpeed()).toBeCloseTo(0.12)
+  })
+
   it('reads movement speed with the client-side sprinting modifier', () => {
     const bot = makeBot({ entity: { attributes: { 'minecraft:movement_speed': { value: 0.1, modifiers: [] } } } })
     const player = new MineflayerPlayer(bot)

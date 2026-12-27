@@ -153,6 +153,29 @@ const SPRINTING_UUID = '662a6b8d-da3e-4c1c-8813-96ea6097278d'
 const SPRINT_SPEED_MODIFIER = 0.3
 const DEFAULT_PLAYER_SPEED = 0.1
 
+function attributeLeafName (key: string): string {
+  const normalized = key.toLowerCase()
+  const separator = Math.max(normalized.lastIndexOf(':'), normalized.lastIndexOf('.'))
+  return separator === -1 ? normalized : normalized.slice(separator + 1)
+}
+
+/**
+ * Baritone uses resource names (minecraft:movement_speed), while mineflayer's
+ * entity_update_attributes handler stores the protocol mapper names (generic.movement_speed).
+ * Match the exact key first, then the attribute leaf name so both sources resolve.
+ */
+function lookupAttribute (
+  attrs: Record<string, AttributeInstance>,
+  attribute: string
+): AttributeInstance | undefined {
+  if (Object.prototype.hasOwnProperty.call(attrs, attribute)) return attrs[attribute]
+  const leaf = attributeLeafName(attribute)
+  for (const [key, value] of Object.entries(attrs)) {
+    if (attributeLeafName(key) === leaf) return value
+  }
+  return undefined
+}
+
 function attributeValue (attr: AttributeInstance): number {
   let x = attr.value
   const modifiers = attr.modifiers ?? []
@@ -428,14 +451,14 @@ export class MineflayerPlayer implements PlayerLike {
 
   getAttributeValue (attribute: string): number {
     const attrs = (this.bot.entity as unknown as { attributes?: Record<string, AttributeInstance> }).attributes ?? {}
-    const attr = attrs[attribute]
+    const attr = lookupAttribute(attrs, attribute)
     if (attr === undefined) return 0
     return attributeValue(attr)
   }
 
   getSpeed (): number {
     const attrs = (this.bot.entity as unknown as { attributes?: Record<string, AttributeInstance> }).attributes ?? {}
-    const attr = attrs[Attributes.MOVEMENT_SPEED]
+    const attr = lookupAttribute(attrs, Attributes.MOVEMENT_SPEED)
     const base = attr ?? { value: DEFAULT_PLAYER_SPEED, modifiers: [] }
     // Vanilla LocalPlayer#setSprinting adds/removes this modifier locally; mirror it here so
     // getSpeed is correct regardless of whether prismarine-physics or the server applied it.

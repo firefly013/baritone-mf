@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { Vec3 } from 'vec3'
+import registryFactory from 'prismarine-registry'
 import { Rotation } from '../../src/api/utils/Rotation'
 import {
   installPhysicsExtension,
@@ -293,6 +294,83 @@ describe('installPhysicsExtension', () => {
     bot.physics.simulatePlayer(fallState, makeWorld(() => false))
     expect(seen[2]).toEqual({ height: 0.6, halfWidth: 0.3 })
     expect(bot.physics.playerHeight).toBe(1.8)
+  })
+
+  it('swaps physics.playerHeight to 1.5 while crouching and restores it in finally', () => {
+    const bot = makeBot(new Vec3(0.5, 64, 0.5))
+    const world = makeWorld(() => false, true)
+    ;(bot.physics as any).playerHeight = 1.8
+    ;(bot.physics as any).playerHalfWidth = 0.3
+    ;(bot.physics as any).waterInertia = 0.8
+    ;(bot.physics as any).liquidAcceleration = 0.02
+    const seen: { height: number; halfWidth: number; waterInertia: number; liquidAcceleration: number }[] = []
+    bot.physics.simulatePlayer = vi.fn((state: any) => {
+      seen.push({
+        height: bot.physics.playerHeight,
+        halfWidth: bot.physics.playerHalfWidth,
+        waterInertia: bot.physics.waterInertia,
+        liquidAcceleration: bot.physics.liquidAcceleration
+      })
+      return state
+    })
+    installPhysicsExtension(bot, null)
+
+    bot.physics.simulatePlayer(makeState(bot, { sneak: true }), world)
+    expect(seen[0]).toEqual({ height: 1.5, halfWidth: 0.3, waterInertia: Math.fround(0.8), liquidAcceleration: Math.fround(0.02) })
+    expect(bot.entity.pose).toBe('crouching')
+    expect(bot.entity.height).toBe(1.5)
+    expect(bot.physics.playerHeight).toBe(1.8)
+    expect(bot.physics.playerHalfWidth).toBe(0.3)
+    expect(bot.physics.waterInertia).toBe(0.8)
+    expect(bot.physics.liquidAcceleration).toBe(0.02)
+
+    bot.physics.simulatePlayer(makeState(bot, { sneak: false }), world)
+    expect(seen[1]).toEqual({ height: 1.8, halfWidth: 0.3, waterInertia: Math.fround(0.8), liquidAcceleration: Math.fround(0.02) })
+    expect(bot.entity.pose).toBe('standing')
+    expect(bot.physics.playerHeight).toBe(1.8)
+  })
+
+  it('uses vanilla ground jump power (jump_strength, honey 0.5 factor, max with upward velocity)', () => {
+    const HONEY = (registryFactory('1.21.4') as unknown as {
+      blocksByName: Record<string, { id: number } | undefined>
+    }).blocksByName.honey_block!.id
+    const makeLandWorld = (belowHoney: boolean) => ({
+      getBlock (pos: { x: number; y: number; z: number }) {
+        const y = Math.floor(pos.y)
+        if (belowHoney && y === 63) {
+          return { type: HONEY, metadata: 0, name: 'honey_block', shapes: [[0, 0, 0, 1, 1, 1]], boundingBox: 'block' }
+        }
+        return block('air')
+      }
+    })
+    const runJump = (opts: { belowHoney?: boolean, attributes?: Record<string, unknown>, velY?: number }) => {
+      const bot = makeBot(new Vec3(0.5, 64, 0.5))
+      const observed: number[] = []
+      bot.physics.simulatePlayer = vi.fn((state: any) => {
+        observed.push(state.vel.y)
+        return state
+      })
+      installPhysicsExtension(bot, null)
+      const state = makeState(bot, { jump: true })
+      state.onGround = true
+      state.vel.y = opts.velY ?? 0
+      ;(state as any).attributes = opts.attributes
+      bot.physics.simulatePlayer(state, makeLandWorld(opts.belowHoney === true))
+      return { state, observed }
+    }
+
+    const ground = runJump({})
+    expect(ground.observed[0]).toBeCloseTo(Math.fround(0.42), 12)
+    expect(ground.state.jumpTicks).toBe(10)
+
+    const honey = runJump({ belowHoney: true })
+    expect(honey.observed[0]).toBeCloseTo(Math.fround(Math.fround(0.42) * Math.fround(0.5)), 12)
+
+    const attr = runJump({ attributes: { 'minecraft:jump_strength': { value: 0.5, modifiers: [] } } })
+    expect(attr.observed[0]).toBeCloseTo(0.5, 12)
+
+    const highVelocity = runJump({ velY: 0.6 })
+    expect(highVelocity.observed[0]).toBeCloseTo(0.6, 12)
   })
 
   it('syncs crouching pose and eye height when forced control state changes after physics', () => {
