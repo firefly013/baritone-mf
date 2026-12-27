@@ -66,8 +66,13 @@ describe('MovementHelper predicates (minimal single-state set)', () => {
   it('detects possibly flowing water and lava', () => {
     expect(possiblyFlowing(state('water'))).toBe(false)
     expect(possiblyFlowing(state('water', { level: 1 }))).toBe(true)
+    expect(possiblyFlowing(state('water', { level: 7 }))).toBe(true)
+    // Levels 8-15 are the falling fluid state (amount 8), not flowing.
+    expect(possiblyFlowing(state('water', { level: 8 }))).toBe(false)
+    expect(possiblyFlowing(state('water', { level: 15 }))).toBe(false)
     expect(possiblyFlowing(state('lava'))).toBe(false)
     expect(possiblyFlowing(state('lava', { level: 3 }))).toBe(true)
+    expect(possiblyFlowing(state('lava', { level: 8 }))).toBe(false)
     expect(possiblyFlowing(slab('top', true))).toBe(false)
     expect(possiblyFlowing(state('seagrass'))).toBe(false)
     expect(possiblyFlowing(state('stone'))).toBe(false)
@@ -83,9 +88,11 @@ describe('MovementHelper predicates (minimal single-state set)', () => {
     expect(isWaterloggedSolidTop(slab('bottom', true))).toBe(false)
     expect(isWaterloggedSolidTop(state('water'))).toBe(false)
     expect(isWaterloggedSolidTop(state('stone'))).toBe(false)
-    // General shape-based cases: full double slab and full-cube leaves have a sturdy top.
     expect(isWaterloggedSolidTop(slab('double', true))).toBe(true)
-    expect(isWaterloggedSolidTop(state('oak_leaves', { waterlogged: true }))).toBe(true)
+    // Support shape differs from collision shape: LeavesBlock returns empty,
+    // ScaffoldingBlock's empty-context collision shape is empty.
+    expect(isWaterloggedSolidTop(state('oak_leaves', { waterlogged: true }))).toBe(false)
+    expect(isWaterloggedSolidTop(state('scaffolding', { waterlogged: true }))).toBe(false)
   })
 
   it('detects full collision cubes (with MovementHelper exclusions)', () => {
@@ -127,6 +134,8 @@ describe('MovementHelper predicates (minimal single-state set)', () => {
     expect(getPathingBlockType(state('cave_air'))).toBe(PathingBlockType.AIR)
     expect(getPathingBlockType(state('water'))).toBe(PathingBlockType.WATER)
     expect(getPathingBlockType(state('water', { level: 1 }))).toBe(PathingBlockType.AVOID)
+    expect(getPathingBlockType(state('water', { level: 8 }))).toBe(PathingBlockType.WATER)
+    expect(getPathingBlockType(state('water', { level: 15 }))).toBe(PathingBlockType.WATER)
     expect(getPathingBlockType(state('lava'))).toBe(PathingBlockType.AVOID)
     expect(getPathingBlockType(state('fire'))).toBe(PathingBlockType.AVOID)
     expect(getPathingBlockType(state('seagrass'))).toBe(PathingBlockType.WATER)
@@ -139,6 +148,8 @@ describe('MovementHelper predicates (minimal single-state set)', () => {
     expect(getPathingBlockType(state('short_grass'))).toBe(PathingBlockType.AIR)
     expect(getPathingBlockType(state('dandelion'))).toBe(PathingBlockType.AIR)
     expect(getPathingBlockType(state('sunflower'))).toBe(PathingBlockType.AIR)
+    expect(getPathingBlockType(state('small_dripleaf'))).toBe(PathingBlockType.AIR)
+    expect(getPathingBlockType(state('pitcher_crop'))).toBe(PathingBlockType.AIR)
     expect(getPathingBlockType(state('wither_rose'))).toBe(PathingBlockType.AVOID)
   })
 
@@ -178,6 +189,8 @@ describe('MovementHelper predicates (minimal single-state set)', () => {
     for (const name of ['air', 'short_grass', 'poppy', 'water', 'oak_door', 'copper_door', 'oak_fence_gate', 'ladder', 'vine']) {
       expect(canWalkThrough(state(name)), name).toBe(true)
     }
+    expect(canWalkThrough(state('water', { level: 8 }))).toBe(true)
+    expect(canWalkThrough(state('water', { level: 1 }))).toBe(false)
     for (const name of [
       'stone', 'glass', 'lava', 'fire', 'cobweb', 'tripwire', 'oak_slab', 'iron_door',
       'oak_trapdoor', 'shulker_box', 'powder_snow', 'azalea', 'big_dripleaf',

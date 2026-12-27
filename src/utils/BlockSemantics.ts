@@ -13,10 +13,12 @@ import { PathingBlockType } from '../pathing/PathingBlockType'
 
 const BASE_FIRE_BLOCKS = new Set(['fire', 'soul_fire'])
 const TALL_GRASS_BLOCKS = new Set(['short_grass', 'fern'])
-// DoublePlantBlock and its subclass TallFlowerBlock.
+// DoublePlantBlock and its subclasses TallFlowerBlock, TallSeagrassBlock,
+// SmallDripleafBlock and PitcherCropBlock (verified against 1.21.4 bytecode).
 const DOUBLE_PLANT_BLOCKS = new Set([
   'tall_grass', 'large_fern', 'pitcher_plant',
-  'sunflower', 'lilac', 'rose_bush', 'peony'
+  'sunflower', 'lilac', 'rose_bush', 'peony',
+  'tall_seagrass', 'small_dripleaf', 'pitcher_crop'
 ])
 // FlowerBlock and its subclasses WitherRoseBlock and EyeblossomBlock.
 const FLOWER_BLOCKS = new Set([
@@ -159,9 +161,10 @@ function shapeIsFullBlock (shapes: number[][]): boolean {
 }
 
 /**
- * Block.isFaceFull(shape, Direction.UP): VoxelShape#getFaceShape(UP) followed
- * by Block.isShapeFullBlock. The slice is taken at the block's top plane
- * (coordinate <= 0.9999999), and must cover the full 1x1 x/z face.
+ * Block.isFaceFull(shape, Direction.UP) on the block support shape:
+ * VoxelShape#getFaceShape(UP) followed by Block.isShapeFullBlock. The slice is
+ * taken at the block's top plane (coordinate <= 0.9999999), and must cover the
+ * full 1x1 x/z face.
  */
 function shapeFaceFullUp (shapes: number[][]): boolean {
   const boxes = getBoxes(shapes)
@@ -227,15 +230,18 @@ export function isAir (state: BlockState): boolean {
 }
 
 /**
- * FlowingFluid#getAmount(fluidState) != 8: true for any non-source water or
- * lava state. Waterlogged blocks and water plants are always source blocks.
+ * FlowingFluid#getAmount(fluidState) != 8: true for water/lava levels 1-7
+ * (amounts 7..1). Level 0 is the source (amount 8), and levels 8-15 are the
+ * falling fluid state (LiquidBlock maps Math.min(level, 8), amount 8).
+ * Waterlogged blocks and water plants are always source blocks.
  */
 export function possiblyFlowing (state: BlockState): boolean {
   const fluid = state.getFluidState()
   if (fluid.isEmpty()) return false
   const name = state.getName()
   if (name === 'water' || name === 'lava') {
-    return String(state.getValue('level')) !== '0'
+    const level = Number(state.getValue('level') ?? 0)
+    return level > 0 && level < 8
   }
   return false
 }
@@ -246,14 +252,35 @@ export function possiblyFlowing (state: BlockState): boolean {
 
 const waterloggedSolidTopCache = new WeakMap<BlockState, boolean>()
 
+/**
+ * MovementHelper.isWaterloggedSolidTop uses
+ * state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, Direction.UP),
+ * which tests the block support shape (BlockState#getBlockSupportShape),
+ * not the collision shape. BlockBehaviour's default support shape delegates
+ * to getCollisionShape(..., CollisionContext.empty()); blocks overriding it
+ * or whose empty-context collision shape differs are handled here.
+ */
 export function isWaterloggedSolidTop (state: BlockState): boolean {
   const cached = waterloggedSolidTopCache.get(state)
   if (cached !== undefined) return cached
   const result = state.hasProperty('waterlogged') &&
     state.getValue('waterlogged') === true &&
-    shapeFaceFullUp(state.getShapes())
+    supportShapeFaceFullUp(state)
   waterloggedSolidTopCache.set(state, result)
   return result
+}
+
+function supportShapeFaceFullUp (state: BlockState): boolean {
+  const name = state.getName()
+  // LeavesBlock#getBlockSupportShape returns Shapes.empty().
+  if (name.endsWith('_leaves')) return false
+  // ScaffoldingBlock#getCollisionShape(..., CollisionContext.empty()) returns
+  // Shapes.empty() (its frame shape only applies when a context is above it).
+  if (name === 'scaffolding') return false
+  // Other getBlockSupportShape overrides either are not waterloggable
+  // (mud, soul_sand, fence_gate, shulker_box, snow, chorus_flower) or yield
+  // non-full shapes (hanging signs).
+  return shapeFaceFullUp(state.getShapes())
 }
 
 const normalCubeCache = new WeakMap<BlockState, boolean>()
