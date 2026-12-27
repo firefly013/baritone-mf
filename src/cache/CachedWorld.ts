@@ -90,7 +90,7 @@ export class CachedWorld implements ICachedWorld {
         continue
       }
       try {
-        const cached = ChunkPacker.packChunk(chunk, this.dimension)
+        const cached = ChunkPacker.packChunk(chunk, this.dimension, this.settings)
         this.updateCachedChunk(cached)
       } catch (error) {
         // in the case of an exception, keep consuming from the queue so as not to leak memory

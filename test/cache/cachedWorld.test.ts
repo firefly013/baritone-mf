@@ -1,3 +1,4 @@
+// Ported from Baritone (LGPL-3.0): src/main/java/baritone/cache/CachedWorld.java
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -91,6 +92,17 @@ describe('CachedWorld', () => {
     expect(reopened.getRegion(0, 0)).not.toBeNull()
     expect(reopened.isCached(5, 6)).toBe(true)
     expect(reopened.getCachedChunk(0, 0)).not.toBeNull()
+  })
+
+  it('passes its Settings to ChunkPacker', () => {
+    const settings = new Settings()
+    settings.allowWalkOnMagmaBlocks.value = true
+    const world = new CachedWorld(tempDir(), OVERWORLD, settings)
+    const snapshot = snapshotOf(0, 0)
+    setBlock(snapshot, 5, 64, 6, BlockState.fromName('magma_block'))
+    setBlock(snapshot, 5, 65, 6, BlockState.fromName('stone'))
+    world.queueForPacking(snapshot)
+    expect(world.getRegion(0, 0)!.getBlock(5, 64, 6)!.getName()).toBe('stone')
   })
 
   it('does not write region files when chunkCaching is disabled', () => {

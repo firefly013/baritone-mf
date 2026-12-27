@@ -153,6 +153,8 @@ export interface PackRequestMessage {
   type: 'pack'
   id: number
   snapshot: ChunkSnapshot
+  /** Settings snapshot at request time (ChunkPacker consults allowWalkOnMagmaBlocks). */
+  settings?: SettingsSnapshot
 }
 
 export interface PackResultMessage {

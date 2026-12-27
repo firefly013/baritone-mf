@@ -106,7 +106,7 @@ export class CachedRegion implements ICachedRegion {
         `Chunk (${snapshot.chunkX},${snapshot.chunkZ}) does not belong to region (${this.x},${this.z})`
       )
     }
-    const chunk = ChunkPacker.packChunk(snapshot, dimension)
+    const chunk = ChunkPacker.packChunk(snapshot, dimension, this.settings)
     this.updateCachedChunk(snapshot.chunkX & 31, snapshot.chunkZ & 31, chunk)
     return chunk
   }
