@@ -208,7 +208,8 @@ export class RotationUtils {
     }
 
     const state = ctx.world().getBlockState(pos)
-    let shapes = state.getShapes()
+    // Vanilla BlockState#getShape (outline shape) bounds are used for side-offset fallback.
+    let shapes = state.getOutlineShapes()
     if (shapes.length === 0) {
       shapes = [[0, 0, 0, 1, 1, 1]]
     }
