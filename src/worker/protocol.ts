@@ -1,6 +1,8 @@
 // Message protocol between the main thread and the path/packer workers.
 
 import type { GoalJSON } from '../api/pathing/goals/Goal'
+import type { EquipmentSlot } from '../api/utils/PlayerLike'
+import type { DimensionInfo } from '../cache/DimensionInfo'
 import type { ChunkSnapshot } from '../utils/WorldView'
 
 export type BlockCoord = [number, number, number]
@@ -23,6 +25,8 @@ export interface WorkerPlayerSnapshot {
     offhand: ItemLikeSnapshot[]
   }
   creative: boolean
+  foodLevel: number
+  equipment?: Partial<Record<EquipmentSlot, ItemLikeSnapshot>>
 }
 
 export interface WorldBorderSnapshot {
@@ -50,6 +54,13 @@ export interface SearchRequestMessage {
   previousPath: BlockCoord[] | null
   primaryTimeoutMS: number
   failureTimeoutMS: number
+  dimension: DimensionInfo
+  /**
+   * Shared 4-byte cancellation flag (Int32Array[1]) created per search. The main thread
+   * stores 1 to cancel; the worker polls it with Atomics.load inside the A* loop, since
+   * message-based cancel cannot interrupt a synchronous search.
+   */
+  cancelBuffer?: SharedArrayBuffer
 }
 
 export interface CancelMessage {
@@ -108,6 +119,8 @@ export interface PathStepDescriptor {
   move: string
   src: BlockCoord
   dest: BlockCoord
+  /** Cost of the movement as overridden by Path.postProcess (min of calculated and node cost diff). */
+  cost: number
 }
 
 export interface SearchProgressMessage {
@@ -144,6 +157,7 @@ export type WorkerToMainMessage =
 export interface PathWorkerInitData {
   minY: number
   height: number
+  dimension: DimensionInfo
   workerSetupModule?: string
 }
 
