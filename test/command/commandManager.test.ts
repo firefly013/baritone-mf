@@ -122,6 +122,10 @@ class FakePathingBehavior extends IPathingBehavior {
   getNext (): IPathExecutor | null {
     return null
   }
+
+  pathStart (): BetterBlockPos {
+    return new BetterBlockPos(0, 64, 0)
+  }
 }
 
 class FakeCustomGoalProcess implements ICustomGoalProcess {
@@ -271,6 +275,8 @@ class FakeHost implements IBaritoneCommandHost {
   logNotification (message: string, error = false): void {
     this.notifications.push({ message, error })
   }
+
+  logDebug (_message: string): void {}
 
   settingsFile (name = SETTINGS_DEFAULT_NAME): string {
     return join(this.settingsDir, name)
