@@ -41,6 +41,24 @@ export function getGoalSettings (): Settings {
   return activeSettings ??= new Settings()
 }
 
+/**
+ * Runs `fn` with `settings` as the goal settings, restoring the previous binding afterwards.
+ * The port keeps Settings per Baritone instance while upstream Goal methods read the global
+ * BaritoneAPI settings (frozen Goal contract). The main thread wraps every Baritone entry point
+ * (tick handler, command execution) in withGoalSettings, and each path worker sets its own
+ * settings once at startup (one worker per Baritone), so goal heuristics and censoring always
+ * see the owning bot's settings.
+ */
+export function withGoalSettings<T> (settings: Settings, fn: () => T): T {
+  const prev = activeSettings
+  activeSettings = settings
+  try {
+    return fn()
+  } finally {
+    activeSettings = prev
+  }
+}
+
 export function maybeCensor (coord: number): string {
   if (getGoalSettings().censorCoordinates.value) {
     return '<censored>'

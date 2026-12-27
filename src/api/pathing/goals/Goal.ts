@@ -51,5 +51,6 @@ export {
   registerGoalCodec,
   goalFromJSON,
   setGoalSettings,
-  getGoalSettings
+  getGoalSettings,
+  withGoalSettings
 } from './goalSupport'
