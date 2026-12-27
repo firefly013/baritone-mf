@@ -47,6 +47,12 @@ export interface CalculationContextSnapshot {
   minY: number
   maxY: number
   dimensionName: string
+  /** Optional custom CalculationContext overrides (ElytraProcess#WalkOffCalculationContext). */
+  allowFallIntoLava?: boolean
+  minFallHeight?: number
+  maxFallHeightNoWater?: number
+  /** True when costOfPlacingAt / breakCostMultiplierAt / placeBucketCost must return COST_INF. */
+  forbidBlockChanges?: boolean
 }
 
 export interface SearchRequestMessage {

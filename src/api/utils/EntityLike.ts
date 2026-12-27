@@ -43,4 +43,11 @@ export interface EntityLike {
   /** ItemEntity#getItem; present on dropped item entities only (null otherwise). */
   getItem?(): ItemLike | null
   isSpectator?(): boolean
+  /** Vanilla Entity#tickCount when the adapter tracks it. */
+  getTickCount?(): number | null
+  /**
+   * For firework rocket entities: the entity id this rocket is attached to (vanilla
+   * FireworkRocketEntity#getBoostedEntity), or null when not attached.
+   */
+  getAttachedToTargetId?(): number | null
 }

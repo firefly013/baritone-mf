@@ -8,6 +8,7 @@ import { BlacklistCommand } from './BlacklistCommand'
 import { ClickCommand } from './ClickCommand'
 import { ComeCommand } from './ComeCommand'
 import { CommandAlias } from './CommandAlias'
+import { ElytraCommand } from './ElytraCommand'
 import { ETACommand } from './ETACommand'
 import { ExecutionControlCommands } from './ExecutionControlCommands'
 import { ExploreCommand } from './ExploreCommand'
@@ -77,7 +78,8 @@ export class DefaultCommands {
       new WaypointsCommand(baritone),
       new CommandAlias(baritone, 'sethome', 'Sets your home waypoint', 'waypoints save home'),
       new CommandAlias(baritone, 'home', 'Path to your home waypoint', 'waypoints goto home'),
-      new SelCommand(baritone)
+      new SelCommand(baritone),
+      new ElytraCommand(baritone)
     ]
     const prc = new ExecutionControlCommands(baritone)
     commands.push(prc.pauseCommand, prc.resumeCommand, prc.pausedCommand, prc.cancelCommand)

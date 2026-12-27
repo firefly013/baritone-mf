@@ -380,6 +380,10 @@ class FakeHost implements IBaritoneCommandHost {
     return {} as unknown as IEventBus
   }
 
+  getElytraProcess (): never {
+    throw new Error('unused')
+  }
+
   getSelectionManager (): SelectionManager {
     return this.selectionManager
   }

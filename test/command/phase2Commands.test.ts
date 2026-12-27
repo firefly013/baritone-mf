@@ -341,6 +341,10 @@ class FakeHost implements IBaritoneCommandHost {
 
   readonly selectionManager = new SelectionManager()
 
+  getElytraProcess (): never {
+    throw new Error('unused')
+  }
+
   getSelectionManager (): ISelectionManager {
     return this.selectionManager
   }

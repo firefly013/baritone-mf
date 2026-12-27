@@ -30,6 +30,8 @@ import { ExploreProcess } from '../process/ExploreProcess'
 import { FarmProcess } from '../process/FarmProcess'
 import { InventoryPauserProcess } from '../process/InventoryPauserProcess'
 import { BackfillProcess } from '../process/BackfillProcess'
+import { ElytraProcess } from '../process/ElytraProcess'
+import type { IElytraProcess } from '../api/process/IElytraProcess'
 import { SelectionManager } from '../selection/SelectionManager'
 import { FasterWorldScanner } from '../cache/FasterWorldScanner'
 import { CommandManager } from '../command/manager/CommandManager'
@@ -96,6 +98,7 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
   readonly exploreProcess: ExploreProcess
   readonly farmProcess: FarmProcess
   readonly inventoryPauserProcess: InventoryPauserProcess
+  readonly elytraProcess: IElytraProcess
   readonly backfillProcess: BackfillProcess
 
   readonly worldProvider: WorldProvider
@@ -156,6 +159,7 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
     this.exploreProcess = this.registerProcess(new ExploreProcess(this))
     this.farmProcess = this.registerProcess(new FarmProcess(this))
     this.inventoryPauserProcess = this.registerProcess(new InventoryPauserProcess(this))
+    this.elytraProcess = this.registerProcess(ElytraProcess.create(this))
     this.backfillProcess = this.registerProcess(new BackfillProcess(this))
 
     this.selectionManager = new SelectionManager(this)
@@ -200,6 +204,10 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
 
   getInventoryPauserProcess (): InventoryPauserProcess {
     return this.inventoryPauserProcess
+  }
+
+  getElytraProcess (): IElytraProcess {
+    return this.elytraProcess
   }
 
   getSelectionManager (): SelectionManager {

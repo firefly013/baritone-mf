@@ -32,6 +32,9 @@ export abstract class IPlayerContext {
   /** Optional per-bot settings accessor (upstream uses the static BaritoneAPI settings). */
   settings?(): Settings
 
+  /** Optional adapter hook for Minecraft#getCurrentServer().ip (used by ElytraCommand's 2b2t detection). */
+  currentServerIp?(): string | null
+
   /** Optional aim processor accessor used by RotationUtils (wired to LookBehavior in the adapters). */
   aimProcessor?(): IAimProcessor
 

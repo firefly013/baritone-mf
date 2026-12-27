@@ -24,6 +24,6 @@ export interface WorldLike extends LoadedChunkSource {
   dimensionType?(): { ultraWarm(): boolean }
   /** Disconnect from the server (used by disconnectOnArrival). */
   disconnect?(): void
-  /** Capture a loaded chunk column (MineflayerWorldView); used by WorldScanner#repack. */
+  /** Loaded chunk column snapshot (upstream Level#getChunk(ChunkPos)); null when not loaded. */
   getChunk?(chunkX: number, chunkZ: number): ChunkSnapshot | null
 }

@@ -6,6 +6,7 @@ import { Settings } from '../../src/api/Settings'
 import type { IBaritoneCommandHost } from '../../src/api/command/IBaritoneCommandHost'
 import { ChatFormatting } from '../../src/api/command/ChatFormatting'
 import type { ICommandManager } from '../../src/api/command/ICommandManager'
+import type { IElytraProcess } from '../../src/api/process/IElytraProcess'
 import { Command } from '../../src/command/Command'
 import { CommandManager } from '../../src/command/manager/CommandManager'
 import { CommandAlias } from '../../src/command/defaults/CommandAlias'
@@ -262,6 +263,25 @@ class FakeHost implements IBaritoneCommandHost {
     }
   }
 
+  getElytraProcess (): IElytraProcess {
+    return {
+      isLoaded: () => true,
+      isActive: () => false,
+      pathTo: () => {},
+      repackChunks: () => {},
+      resetState: () => {},
+      currentDestination: () => null,
+      getPath: () => [],
+      isSafeToCancel: () => true,
+      onTick: () => null,
+      isTemporary: () => false,
+      onLostControl: () => {},
+      priority: () => 0,
+      displayName: () => 'INACTIVE',
+      displayName0: () => 'Elytra - Flying'
+    }
+  }
+
   getPathingControlManager (): IPathingControlManager {
     return this.controlManager
   }
@@ -425,6 +445,7 @@ describe('CommandManager registration and dispatch', () => {
       'sel',
       'selection',
       's',
+      'elytra',
       'pause',
       'p',
       'paws',
@@ -914,6 +935,7 @@ describe('help, version, proc, eta', () => {
     manager.execute('help 5')
     const fifth = texts(host)
     expect(fifth).toContain('sel - WorldEdit-like commands')
+    expect(fifth).toContain('elytra - elytra time')
     expect(fifth).toContain('pause - Pauses Baritone until you use resume')
     expect(fifth).toContain('resume - Resumes Baritone after a pause')
     expect(fifth).toContain('paused - Tells you if Baritone is paused')

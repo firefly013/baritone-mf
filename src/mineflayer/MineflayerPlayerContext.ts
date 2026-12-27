@@ -44,9 +44,39 @@ const LIVING_ENTITY_TYPES = new Set([
 
 class MineflayerEntity implements EntityLike {
   private readonly entity: Record<string, any>
+  private readonly metadataKeys: readonly string[] | undefined
 
-  constructor (entity: Record<string, any>) {
+  constructor (entity: Record<string, any>, metadataKeys?: readonly string[]) {
     this.entity = entity
+    this.metadataKeys = metadataKeys
+  }
+
+  getId (): number {
+    return typeof this.entity.id === 'number' ? this.entity.id : -1
+  }
+
+  getTickCount (): number | null {
+    return typeof this.entity.tickCount === 'number' ? this.entity.tickCount : null
+  }
+
+  getAttachedToTargetId (): number | null {
+    const keys = this.metadataKeys
+    if (keys === undefined) {
+      return null
+    }
+    const index = keys.indexOf('attached_to_target')
+    if (index < 0) {
+      return null
+    }
+    const metadata = this.entity.metadata
+    if (metadata === null || metadata === undefined) {
+      return null
+    }
+    const raw = Array.isArray(metadata) ? metadata[index] : metadata[index]
+    if (typeof raw !== 'number' || raw === 0) {
+      return null
+    }
+    return raw - 1
   }
 
   get position (): Vec3 {
@@ -133,10 +163,6 @@ class MineflayerEntity implements EntityLike {
 
   onGround (): boolean {
     return this.entity.onGround === true
-  }
-
-  getId (): number {
-    return this.entity.id as number
   }
 
   distanceToSqr (other: EntityLike | PlayerLike): number {
@@ -246,13 +272,27 @@ export class MineflayerPlayerContext extends IPlayerContext {
 
   entities (): Iterable<EntityLike> {
     const entities = (this.bot as unknown as { entities?: Record<string, Record<string, any>> }).entities ?? {}
+    const registry = (this.bot as unknown as {
+      registry?: { entitiesByName?: Record<string, { metadataKeys?: string[] }> }
+    }).registry
     const result: EntityLike[] = []
     for (const entity of Object.values(entities)) {
       if (entity.position !== undefined) {
-        result.push(new MineflayerEntity(entity))
+        const metadataKeys = typeof entity.name === 'string'
+          ? registry?.entitiesByName?.[entity.name]?.metadataKeys
+          : undefined
+        result.push(new MineflayerEntity(entity, metadataKeys))
       }
     }
     return result
+  }
+
+  currentServerIp (): string | null {
+    const options = (this.bot as unknown as { options?: { host?: unknown; port?: unknown } }).options
+    if (options === undefined || typeof options.host !== 'string') {
+      return null
+    }
+    return typeof options.port === 'number' ? `${options.host}:${options.port}` : options.host
   }
 
   settings (): Settings {
