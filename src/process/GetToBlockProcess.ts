@@ -94,6 +94,16 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
     const locations = this.knownLocations
     if (locations.length === 0) {
       if (this.baritone.settings().exploreForBlocks.value && !calcFailed) {
+        // Upstream returns the explore goal before its periodic-rescan block, so a search that
+        // ran before the (asynchronous) chunk cache was packed would never rescan while
+        // exploring. Rescan on the usual interval here too (same semantics as MineProcess) so
+        // a block that appears in the cache/world while exploring is picked up.
+        const mineGoalUpdateInterval = this.baritone.settings().mineGoalUpdateInterval.value
+        if (mineGoalUpdateInterval !== 0 && !this.scanInFlight && this.pendingRescan === null &&
+          this.tickCount++ % mineGoalUpdateInterval === 0) {
+          const context = new GetToBlockCalculationContext(this.baritone, true)
+          queueMicrotask(() => this.rescan([], context))
+        }
         const start = this.start ?? this.ctx.playerFeet()
         // Upstream anonymous GoalRunAway(1, start) with isInGoal=false and no-arg heuristic()
         // = -infinity. Heap heuristic(x,y,z) must stay GoalRunAway's real distance heuristic;

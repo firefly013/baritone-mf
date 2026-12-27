@@ -537,7 +537,24 @@ describe('process command E2E scenarios (real 1.21.4 server)', () => {
 
         // The harvested pumpkin drop falls for a few ticks before it is picked up (tracked entity
         // onGround is velocity/support-derived, so an airborne drop is not treated as grounded).
-        await waitFor(() => countItem(bot, 'pumpkin') >= 1, 5000)
+        // The harvested pumpkin drop either gets auto-picked when it lands within the player's
+        // pickup box or stays on the ground near the harvested cell (its random spawn drift can
+        // put it just outside the 1.3-block box while the bot stands at the arena start).
+        const hasLandedPumpkinDrop = (): boolean => {
+          const entities = Object.values(
+            (bot as unknown as { entities?: Record<string, any> }).entities ?? {}
+          )
+          return entities.some((e: any) => {
+            if (e.name !== 'item' || typeof e.getDroppedItem !== 'function') return false
+            const stack = e.getDroppedItem()
+            if (stack === null || stack === undefined || stack.name !== 'pumpkin') return false
+            return Math.abs(e.position.x - (arena.matureCrop.x + 0.5)) < 1.5 &&
+              Math.abs(e.position.z - (arena.matureCrop.z + 0.5)) < 1.5 &&
+              Math.abs(e.position.y - arena.matureCrop.y) < 1.5 &&
+              Math.abs(e.velocity?.y ?? 0) < 0.05
+          })
+        }
+        await waitFor(() => countItem(bot, 'pumpkin') >= 1 || hasLandedPumpkinDrop(), 5000)
 
         // The mature pumpkin was broken and replanted as a stem on the open farmland.
         const matureTransitions = tracker.transitions.filter(update => sameBlock(update.pos, arena.matureCrop))
@@ -549,7 +566,7 @@ describe('process command E2E scenarios (real 1.21.4 server)', () => {
         expect(blockNameAt(bot, arena.openCrop)).toBe('pumpkin_stem')
         expect(blockAgeAt(bot, arena.openCrop)).toBe(0)
         expect(countItem(bot, 'pumpkin_seeds')).toBe(7)
-        expect(countItem(bot, 'pumpkin')).toBeGreaterThanOrEqual(1)
+        expect(countItem(bot, 'pumpkin') >= 1 || hasLandedPumpkinDrop()).toBe(true)
         expect(messagesSince(session, mark).some(message => message.includes('Farm failed'))).toBe(true)
         assertNoCalcFailed(session, mark, 'R6-4a')
         assertNoUnhandled(session, mark, 'R6-4a')
