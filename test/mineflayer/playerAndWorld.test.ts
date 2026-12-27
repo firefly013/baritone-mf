@@ -1,0 +1,182 @@
+import { describe, expect, it } from 'vitest'
+import { Vec3 } from 'vec3'
+import type { Bot } from 'mineflayer'
+import { MineflayerPlayer } from '../../src/mineflayer/player'
+import { captureChunk, MineflayerLoadedChunkSource, toChunkEvent, toBlockChangeEvent, chunkCoordsFromCorner } from '../../src/mineflayer/worldBridge'
+import { BlockState } from '../../src/utils/BlockState'
+import { ChunkEventType } from '../../src/api/event/events/ChunkEvent'
+import { EventState } from '../../src/api/event/events/type/EventState'
+
+const STONE_ID = BlockState.fromName('stone').stateId
+const LADDER_ID = BlockState.fromName('ladder').stateId
+
+function makeColumn (special: { x: number; y: number; z: number; stateId: number } | null = null) {
+  return {
+    minY: -64,
+    worldHeight: 384,
+    getBlockStateId (pos: Vec3): number {
+      if (special !== null && pos.x === special.x && pos.y === special.y && pos.z === special.z) {
+        return special.stateId
+      }
+      return 0
+    }
+  }
+}
+
+function makeBot (opts: { entity?: Record<string, any>; column?: ReturnType<typeof makeColumn> | null; slots?: any[] } = {}): Bot {
+  const entity = {
+    position: new Vec3(5.5, 64, 5.5),
+    velocity: new Vec3(0, 0, 0),
+    onGround: true,
+    yaw: Math.PI,
+    pitch: 0,
+    height: 1.8,
+    effects: {},
+    attributes: {},
+    isSprinting: false,
+    isCollidedHorizontally: false,
+    ...opts.entity
+  }
+  const slots = opts.slots ?? new Array(46).fill(null)
+  return {
+    entity,
+    game: { minY: -64, height: 384, gameMode: 'survival' },
+    world: {
+      getColumn: (cx: number, cz: number) => (cx === 0 && cz === 0 ? (opts.column ?? makeColumn()) : null)
+    },
+    registry: { effectsByName: { Haste: { id: 3 } } },
+    inventory: { slots },
+    quickBarSlot: 0,
+    food: 20,
+    oxygenLevel: 20,
+    blockAt: (pos: Vec3) => {
+      if (pos.x === 5 && pos.y === 64 && pos.z === 5) return { stateId: LADDER_ID, position: pos }
+      return { stateId: 0, position: pos }
+    },
+    getControlState: () => false,
+    swingArm: () => {},
+    setQuickBarSlot: function (this: any, slot: number) { (this as any).quickBarSlot = slot }
+  } as unknown as Bot
+}
+
+describe('MineflayerPlayer', () => {
+  it('converts between mineflayer radians and Minecraft degree rotations', () => {
+    const bot = makeBot()
+    const player = new MineflayerPlayer(bot)
+    expect(player.getYRot()).toBeCloseTo(0) // yaw π => MC 0
+    expect(player.getXRot()).toBeCloseTo(0)
+    player.setYRot(90)
+    expect(player.getYRot()).toBeCloseTo(90)
+    player.setYRot(-45)
+    expect(player.getYRot()).toBeCloseTo(-45)
+    player.setXRot(30)
+    expect(player.getXRot()).toBeCloseTo(30)
+    player.setXRot(-60)
+    expect(player.getXRot()).toBeCloseTo(-60)
+  })
+
+  it('reports eye height for standing, crouching and swimming poses', () => {
+    const bot = makeBot()
+    const player = new MineflayerPlayer(bot)
+    expect(player.getEyeHeight()).toBeCloseTo(1.62)
+    expect(player.getEyeHeight('crouching')).toBeCloseTo(1.27)
+    expect(player.getEyeHeight('swimming')).toBeCloseTo(0.4)
+    ;(bot.entity as any).isSwimming = true
+    expect(player.getEyeHeight()).toBeCloseTo(0.4)
+    expect(player.isSwimming()).toBe(true)
+  })
+
+  it('maps air supply from mineflayer oxygenLevel units back to ticks', () => {
+    const bot = makeBot()
+    const player = new MineflayerPlayer(bot)
+    expect(player.getMaxAirSupply()).toBe(300)
+    expect(player.getAirSupply()).toBe(300)
+    ;(bot as any).oxygenLevel = 10
+    expect(player.getAirSupply()).toBe(150)
+  })
+
+  it('maps inventory slots (hotbar 0-8, main 9-35, offhand 45)', () => {
+    const slots = new Array(46).fill(null)
+    slots[36] = { type: 1, name: 'diamond_pickaxe', count: 1, enchants: [{ name: 'efficiency', lvl: 5 }] }
+    slots[9] = { type: 2, name: 'dirt', count: 10 }
+    slots[45] = { type: 3, name: 'shield', count: 1 }
+    const bot = makeBot({ slots })
+    const player = new MineflayerPlayer(bot)
+    const inv = player.getInventory()
+    expect(inv.items[0]!.name).toBe('diamond_pickaxe')
+    expect(inv.items[0]!.enchantments).toEqual([{ name: 'efficiency', level: 5 }])
+    expect(inv.items[9]!.name).toBe('dirt')
+    expect(inv.offhand[0]!.name).toBe('shield')
+    expect(inv.selected).toBe(0)
+    expect(inv.getItem(1).isEmpty()).toBe(true)
+    inv.selected = 3
+    expect((bot as any).quickBarSlot).toBe(3)
+    expect(player.getItemInHand().isEmpty()).toBe(true)
+  })
+
+  it('reads effects and attribute values', () => {
+    const bot = makeBot({ entity: { effects: { 3: { amplifier: 1 } }, attributes: { 'minecraft:movement_speed': { value: 0.1, modifiers: [{ operation: 0, amount: 0.02 }] } } } })
+    const player = new MineflayerPlayer(bot)
+    expect(player.hasEffect('Haste')).toBe(true)
+    expect(player.hasEffect('JumpBoost')).toBe(false)
+    expect(player.getEffect('Haste')!.getAmplifier()).toBe(1)
+    expect(player.getEffect('JumpBoost')).toBeNull()
+    expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.12)
+  })
+
+  it('detects climbable blocks and a non-colliding bounding box', () => {
+    const bot = makeBot()
+    const player = new MineflayerPlayer(bot)
+    expect(player.onClimbable()).toBe(true)
+    expect(player.isInWall()).toBe(false)
+    const box = player.getBoundingBox()
+    expect(box.minX).toBeCloseTo(5.2)
+    expect(box.maxY).toBeCloseTo(65.8)
+  })
+})
+
+describe('worldBridge', () => {
+  it('captures a chunk snapshot with the ((y-minY)*256)+(z*16)+x layout, including negative chunks', () => {
+    const bot = makeBot({ column: makeColumn({ x: 5, y: 64, z: 5, stateId: STONE_ID }) })
+    const snapshot = captureChunk(bot, 0, 0)!
+    expect(snapshot.chunkX).toBe(0)
+    expect(snapshot.minY).toBe(-64)
+    expect(snapshot.height).toBe(384)
+    const index = ((64 - -64) * 256) + (5 * 16) + 5
+    expect(snapshot.states[index]).toBe(STONE_ID)
+    expect(snapshot.states.length).toBe(256 * 384)
+
+    const negBot = makeBot({ column: makeColumn({ x: -11, y: 0, z: -16, stateId: STONE_ID }) })
+    ;(negBot.world as any).getColumn = (cx: number, cz: number) => (cx === -1 && cz === -1 ? makeColumn({ x: -11, y: 0, z: -16, stateId: STONE_ID }) : null)
+    const neg = captureChunk(negBot, -1, -1)!
+    expect(neg.chunkX).toBe(-1)
+    expect(neg.states[((0 - -64) * 256) + (0 * 16) + 5]).toBe(STONE_ID)
+    expect(captureChunk(negBot, 5, 5)).toBeNull()
+  })
+
+  it('provides LoadedChunkSource over mineflayer columns', () => {
+    const bot = makeBot({ column: makeColumn({ x: 5, y: 64, z: 5, stateId: STONE_ID }) })
+    const source = new MineflayerLoadedChunkSource(bot)
+    expect(source.hasChunk(0, 0)).toBe(true)
+    expect(source.hasChunk(1, 0)).toBe(false)
+    expect(source.getState(5, 64, 5)!.stateId).toBe(STONE_ID)
+    expect(source.getState(6, 64, 5)!.isAir()).toBe(true)
+    expect(source.getState(5, 64, 21)).toBeNull()
+    expect(source.getState(5, -65, 5)).toBeNull()
+  })
+
+  it('converts chunk corners and block updates to Baritone events', () => {
+    expect(chunkCoordsFromCorner({ x: -16, z: 32 })).toEqual({ chunkX: -1, chunkZ: 2 })
+    const event = toChunkEvent({ x: 16, z: -16 }, EventState.POST, ChunkEventType.POPULATE_FULL)
+    expect(event.getX()).toBe(1)
+    expect(event.getZ()).toBe(-1)
+    expect(event.getState()).toBe(EventState.POST)
+    const change = toBlockChangeEvent(
+      { position: new Vec3(5, 64, 5), stateId: 0 },
+      { position: new Vec3(5, 64, 5), stateId: STONE_ID }
+    )!
+    expect(change.getChunkPos()).toEqual({ x: 0, z: 0 })
+    expect(change.getBlocks()[0]!.first().x).toBe(5)
+    expect(change.getBlocks()[0]!.second().getBlock().name).toBe('stone')
+  })
+})

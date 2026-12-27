@@ -80,7 +80,7 @@ export interface PlayerLike {
   hasEffect(effect: string): boolean
   getEffect(effect: string): EffectInstanceLike | null
   getAttributeValue(attribute: string): number
-  getItemInHand(): ItemLike | null
+  getItemInHand(): ItemLike
   isHandsBusy(): boolean
   swing(): void
   isCreative(): boolean
