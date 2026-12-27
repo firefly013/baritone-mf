@@ -6,6 +6,7 @@ import { PathFinder, PathType } from './PathFinder'
 import { PathSegment } from './PathSegment'
 import { Raytracer } from './Raytracer'
 import { Size } from './Size'
+import { seedToBigInt } from '../seed'
 
 export enum CacheMiss {
   GENERATE = 'GENERATE',
@@ -68,7 +69,7 @@ export class NetherPathfinder {
     this.baritoneCache = baritoneCacheDirCanBeNull
     this.dimension = dimension
     this.maxHeight = maxHeight
-    this.generator = ChunkGeneratorHell.fromSeed(seed)
+    this.generator = ChunkGeneratorHell.fromSeed(seedToBigInt(seed))
   }
 
   getSeed (): number | bigint {

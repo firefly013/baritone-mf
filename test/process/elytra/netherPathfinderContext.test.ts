@@ -197,6 +197,9 @@ describe('NetherPathfinderContext', () => {
 
     expect(context.raytrace(5.5, 64.5, 0.5, 5.5, 64.5, 15.5)).toBe(false)
     expect(context.raytrace(new Vec3(6.5, 64.5, 0.5), new Vec3(6.5, 64.5, 15.5))).toBe(true)
+    // Structural {x,y,z} works across duplicate vec3 module copies.
+    expect(context.raytrace({ x: 5.5, y: 64.5, z: 0.5 } as unknown as Vec3, { x: 5.5, y: 64.5, z: 15.5 } as unknown as Vec3)).toBe(false)
+    expect(context.raytrace({ x: 6.5, y: 64.5, z: 0.5 } as unknown as Vec3, { x: 6.5, y: 64.5, z: 15.5 } as unknown as Vec3)).toBe(true)
 
     const src = [5.5, 64.5, 0.5, 6.5, 64.5, 0.5]
     const dst = [5.5, 64.5, 15.5, 6.5, 64.5, 15.5]
@@ -375,5 +378,26 @@ describe('NetherPathfinderContext', () => {
     context.destroy()
     await expect(pending).rejects.toBeInstanceOf(PathCalculationException)
     expect(factory.terminated()).toBe(true)
+  })
+
+  it('drains long write queues in setImmediate batches without dropping writes', async () => {
+    const world = new FakeWorld(NETHER, 256)
+    const { context, factory } = makeContext(world, { handler: () => () => {} })
+    let done = false
+    const observed: number[] = []
+    const sample = (): void => {
+      observed.push(factory.posted.length)
+      if (!done) setImmediate(sample)
+    }
+    for (let i = 0; i < 25; i++) {
+      context.queueCacheCulling(0, 0, 5000)
+    }
+    setImmediate(sample)
+    await context.whenWritesDrained()
+    done = true
+    expect(factory.posted.filter(m => m.type === 'cacheCull')).toHaveLength(25)
+    expect(new Set(observed).size).toBeGreaterThan(1)
+    expect(observed.some(count => count > 0 && count < 25)).toBe(true)
+    context.destroy()
   })
 })

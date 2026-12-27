@@ -162,6 +162,33 @@ describe('MineflayerPlayerController', () => {
     void host
   })
 
+  it('targets the player inventory for windowId 0 while a container is open', async () => {
+    const { controller, bot, player } = setup()
+    const openWindow = { id: 7 }
+    ;(bot as unknown as { currentWindow: unknown }).currentWindow = openWindow
+    let seenWindow: unknown = 'unset'
+    let seenArgs: number[] | null = null
+    ;(bot as unknown as { clickWindow: unknown }).clickWindow = (slot: number, button: number, mode: number) => {
+      seenWindow = (bot as unknown as { currentWindow: unknown }).currentWindow
+      seenArgs = [slot, button, mode]
+      return Promise.resolve()
+    }
+    controller.windowClick(0, 10, 0, 'PICKUP', player)
+    // clickWindow selects bot.currentWindow || bot.inventory synchronously; window 0 must see
+    // the open container hidden and be restored immediately after the call returns.
+    expect(seenWindow).toBeNull()
+    expect(seenArgs).toEqual([10, 0, 0])
+    expect((bot as unknown as { currentWindow: unknown }).currentWindow).toBe(openWindow)
+    await Promise.resolve()
+
+    // With no container open the fast path calls clickWindow with currentWindow null throughout.
+    ;(bot as unknown as { currentWindow: unknown }).currentWindow = null
+    seenWindow = 'unset'
+    controller.windowClick(0, 3, 1, 'PICKUP', player)
+    expect(seenWindow).toBeNull()
+    expect(seenArgs).toEqual([3, 1, 0])
+  })
+
   it('reports reach distance by game mode', () => {
     const survival = setup()
     expect(survival.controller.getBlockReachDistance()).toBe(survival.settings.blockReachDistance.value)

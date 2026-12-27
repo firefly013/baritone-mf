@@ -119,9 +119,13 @@ describe('BuildLimitPathFinder', () => {
     expect(() => new BuildLimitPathFinder(ctx, tooShort as unknown as NetherPathfinderContext))
       .toThrow('Nether pathfinder max height is below world build limit, cannot proceed')
 
+    const exactLimit = new FakeNetherCtx()
+    exactLimit.maxHeight = 255 // nether pathfinder reaches world.getMaxY() (inclusive 255)
+    expect(() => new BuildLimitPathFinder(ctx, exactLimit as unknown as NetherPathfinderContext)).not.toThrow()
+
     const nether = new FakeNetherCtx()
     const finder = new BuildLimitPathFinder(ctx, nether as unknown as NetherPathfinderContext)
-    expect(finder.flightLevel).toBe(272) // maxY (exclusive 256) + 16
+    expect(finder.flightLevel).toBe(271) // world.getMaxY() (inclusive 255) + 16
   })
 
   it('generates direct paths at the flight level with step size and buffer distance', () => {
@@ -131,24 +135,24 @@ describe('BuildLimitPathFinder', () => {
 
     const full = finder.generateDirectPath(start, dest, 0, 500)
     expect(full.second()).toBe(true)
-    expect(allCoords(full.first())).toEqual([[0, 272, 0], [32, 272, 0], [64, 272, 0]])
+    expect(allCoords(full.first())).toEqual([[0, 271, 0], [32, 271, 0], [64, 271, 0]])
 
     const buffered = finder.generateDirectPath(start, dest, 40, 500)
     expect(buffered.second()).toBe(true)
-    expect(allCoords(buffered.first())).toEqual([[0, 272, 0], [32, 272, 0]])
+    expect(allCoords(buffered.first())).toEqual([[0, 271, 0], [32, 271, 0]])
 
     const limited = finder.generateDirectPath(start, dest, 0, 2)
     expect(limited.second()).toBe(false)
     expect(limited.first()).toHaveLength(2)
-    expect(limited.first()[1]).toEqual(new BetterBlockPos(32, 272, 0))
+    expect(limited.first()[1]).toEqual(new BetterBlockPos(32, 271, 0))
 
-    const atDest = finder.generateDirectPath(new BetterBlockPos(5, 272, 5), new BetterBlockPos(5, 64, 5), 0, 500)
+    const atDest = finder.generateDirectPath(new BetterBlockPos(5, 271, 5), new BetterBlockPos(5, 64, 5), 0, 500)
     expect(atDest.second()).toBe(true)
-    expect(allCoords(atDest.first())).toEqual([[5, 272, 5]])
+    expect(allCoords(atDest.first())).toEqual([[5, 271, 5]])
 
-    const diagonal = finder.generateDirectPath(new BetterBlockPos(0, 272, 0), new BetterBlockPos(30, 272, 40), 0, 500)
+    const diagonal = finder.generateDirectPath(new BetterBlockPos(0, 271, 0), new BetterBlockPos(30, 271, 40), 0, 500)
     expect(diagonal.second()).toBe(true)
-    expect(diagonal.first()[diagonal.first().length - 1]).toEqual(new BetterBlockPos(30, 272, 40))
+    expect(diagonal.first()[diagonal.first().length - 1]).toEqual(new BetterBlockPos(30, 271, 40))
   })
 
   it('generates transition up/down points when the sky column is clear', () => {
@@ -176,7 +180,7 @@ describe('BuildLimitPathFinder', () => {
     const dst = new BlockPos(64, 270, 0)
     const seg = await finder.pathFindAsync(src, dst)
     expect(seg.isFinished()).toBe(true)
-    expect(seg.collect().map(p => [p.x, p.y, p.z])).toEqual([[0, 272, 0], [32, 272, 0], [64, 272, 0]])
+    expect(seg.collect().map(p => [p.x, p.y, p.z])).toEqual([[0, 271, 0], [32, 271, 0], [64, 271, 0]])
     expect(nether.calls).toHaveLength(0)
   })
 
@@ -205,7 +209,8 @@ describe('BuildLimitPathFinder', () => {
     expect(seg.isFinished()).toBe(false)
     const path = seg.collect()
     expect(path[0]).toEqual(new BetterBlockPos(24, 271, 8))
-    expect(path[path.length - 1]!.y).toBe(272)
+    expect(path.every(pos => pos.y === 271)).toBe(true) // no 271 -> 272 step after transition-up
+    expect(path[path.length - 1]!.y).toBe(271)
     expect(path[path.length - 1]!.x).toBeLessThan(100)
   })
 
@@ -234,8 +239,8 @@ describe('BuildLimitPathFinder', () => {
     const seg = await finder.pathFindAsync(new BlockPos(0, 270, 0), new BlockPos(100, 64, 0))
     expect(seg.isFinished()).toBe(false)
     const path = seg.collect()
-    expect(path[0]).toEqual(new BetterBlockPos(0, 272, 0))
-    expect(path[path.length - 1]!.y).toBe(272)
+    expect(path[0]).toEqual(new BetterBlockPos(0, 271, 0))
+    expect(path[path.length - 1]!.y).toBe(271)
     expect(path[path.length - 1]!.x).toBe(96)
   })
 
@@ -259,8 +264,8 @@ describe('BuildLimitPathFinder', () => {
     const seg = await finder.pathFindAsync(new BlockPos(0, 255, 0), new BetterBlockPos(2, 64, 0))
     expect(seg.isFinished()).toBe(true)
     const path = seg.collect()
-    expect(path[0]).toEqual(new BetterBlockPos(0, 272, 0))
-    expect(path[path.length - 1]!.y).toBe(272)
+    expect(path[0]).toEqual(new BetterBlockPos(0, 271, 0))
+    expect(path[path.length - 1]!.y).toBe(271)
   })
 
   it('transitions up when only the destination is above supported height', async () => {
@@ -272,7 +277,7 @@ describe('BuildLimitPathFinder', () => {
     expect(seg.isFinished()).toBe(true)
     const path = seg.collect()
     expect(path[0]).toEqual(new BetterBlockPos(24, 271, 8))
-    expect(path[path.length - 1]).toEqual(new BetterBlockPos(64, 272, 0))
+    expect(path[path.length - 1]).toEqual(new BetterBlockPos(64, 271, 0))
 
     // When transition up fails, delegate to pathfinding at the nether max height.
     const world2 = new FlatWorld()

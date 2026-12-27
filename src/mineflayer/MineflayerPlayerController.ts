@@ -30,6 +30,21 @@ const ACTION_START_DESTROY_BLOCK = 0
 const ACTION_ABORT_DESTROY_BLOCK = 1
 const ACTION_STOP_DESTROY_BLOCK = 2
 
+// Mirrors mineflayer's inventory plugin quick-bar dig guard in clickWindow.
+const MINECLAYER_QUICK_BAR_START = 36
+const MINECLAYER_DIG_CLICK_TIMEOUT = 500
+
+interface ClickWindowBot {
+  currentWindow?: { id?: number } | null
+  lastDigTime?: number | null
+  QUICK_BAR_START?: number
+  clickWindow?: (slot: number, button: number, mode: number) => Promise<unknown> | unknown
+}
+
+function sleep (ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
 /** Vanilla Direction.get3DDataValue order: DOWN, UP, NORTH, SOUTH, WEST, EAST */
 const DIRECTION_3D_ORDER: readonly Direction[] = [
   Direction.DOWN,
@@ -240,15 +255,52 @@ export class MineflayerPlayerController implements IPlayerController {
 
   windowClick (windowId: number, slotId: number, mouseButton: number, clickType: ClickType, _player: PlayerLike): void {
     const mode = CLICK_TYPE_MODE[clickType]
-    const clickWindow = (this.bot as unknown as { clickWindow?: (slot: number, button: number, mode: number) => Promise<unknown> }).clickWindow
+    const bot = this.bot as unknown as ClickWindowBot
+    const clickWindow = bot.clickWindow
     if (typeof clickWindow !== 'function') {
       throw new Error('mineflayer clickWindow is not available')
     }
     if (windowId !== 0 && windowId !== this.host.player().containerMenu.containerId) {
       throw new Error(`windowClick: unsupported windowId ${windowId}`)
     }
+    if (windowId === 0 && bot.currentWindow !== null && bot.currentWindow !== undefined) {
+      // mineflayer's clickWindow picks `bot.currentWindow || bot.inventory` internally and has
+      // no windowId argument. The upstream click names window 0 explicitly (player inventory),
+      // so hide the open container only for the synchronous window selection inside clickWindow,
+      // and restore it immediately after; wait out mineflayer's quick-bar dig delay first so the
+      // selection is synchronous and currentWindow is never left null across an await.
+      const run = async (): Promise<void> => {
+        while (
+          slotId >= (bot.QUICK_BAR_START ?? MINECLAYER_QUICK_BAR_START) &&
+          bot.lastDigTime !== null &&
+          bot.lastDigTime !== undefined &&
+          Date.now() - bot.lastDigTime < MINECLAYER_DIG_CLICK_TIMEOUT
+        ) {
+          await sleep(MINECLAYER_DIG_CLICK_TIMEOUT - (Date.now() - bot.lastDigTime))
+        }
+        const openWindow = bot.currentWindow
+        if (openWindow === null || openWindow === undefined) {
+          await clickWindow.call(bot, slotId, mouseButton, mode)
+          return
+        }
+        bot.currentWindow = null
+        let result: Promise<unknown>
+        try {
+          result = Promise.resolve(clickWindow.call(bot, slotId, mouseButton, mode))
+        } finally {
+          if (bot.currentWindow === null) {
+            bot.currentWindow = openWindow
+          }
+        }
+        await result
+      }
+      run().catch((err: unknown) => {
+        console.error('baritone-mf: windowClick failed', err)
+      })
+      return
+    }
     // mineflayer's clickWindow does client-side window prediction and writes window_click
-    Promise.resolve(clickWindow.call(this.bot, slotId, mouseButton, mode)).catch((err: unknown) => {
+    Promise.resolve(clickWindow.call(bot, slotId, mouseButton, mode)).catch((err: unknown) => {
       console.error('baritone-mf: windowClick failed', err)
     })
   }

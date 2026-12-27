@@ -43,6 +43,7 @@ import { ElytraBehavior } from './elytra/ElytraBehavior'
 import { State, StateDescription } from './elytra/ElytraState'
 import { getChunkSnapshot, snapshotIsEmpty } from './elytra/elytraChunks'
 import { getDimensionInfo, getHeightMotionBlocking } from './elytra/elytraWorld'
+import { seedToBigInt } from './elytra/seed'
 import type { ElytraWorkerLike } from './elytra/elytraWorkerClient'
 import type { ElytraWorkerInitData } from './elytra/elytraProtocol'
 import type { ChunkSnapshot } from '../utils/WorldView'
@@ -149,7 +150,7 @@ export class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL)
       }
       const seedSetting = settings.elytraNetherSeed.value
-      if (seedSetting !== behavior.npfContext.getSeed()) {
+      if (seedToBigInt(seedSetting) !== behavior.npfContext.getSeed()) {
         this.logDirect('Nether seed changed, recalculating path')
         this.resetState()
       }

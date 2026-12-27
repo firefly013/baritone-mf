@@ -43,12 +43,11 @@ export class BuildLimitPathFinder implements IElytraPathFinder {
       throw new Error('NetherPathfinderContext cannot be null')
     }
     const world = ctx.world()
-    // Upstream LevelHeightAccessor#getMaxY() is exclusive (minY + height); WorldLike#getMaxY() is inclusive.
-    const maxYExclusive = world.getMaxY() + 1
-    this.flightLevel = maxYExclusive + 16
+    const maxY = world.getMaxY()
+    this.flightLevel = maxY + 16
     this.netherCtx = netherCtx
 
-    if (netherCtx.getMaxHeight() + world.getMinY() < maxYExclusive) {
+    if (netherCtx.getMaxHeight() + world.getMinY() < maxY) {
       throw new Error('Nether pathfinder max height is below world build limit, cannot proceed')
     }
   }
@@ -245,7 +244,7 @@ export class BuildLimitPathFinder implements IElytraPathFinder {
         if (!success) {
           const newDest = distanceXZ > 32
             ? new BetterBlockPos(dst)
-            : new BetterBlockPos(dst.getX(), this.playerCtx.world().getMaxY() + 1, dst.getZ())
+            : new BetterBlockPos(dst.getX(), this.playerCtx.world().getMaxY(), dst.getZ())
           const directPath = this.generateDirectPath(new BetterBlockPos(src), newDest, 0, 2)
           return new UnpackedSegment(directPath.first(), directPath.second())
         }

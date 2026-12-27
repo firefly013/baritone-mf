@@ -7,6 +7,21 @@ import { getChunkSnapshot, snapshotIsEmpty } from './elytraChunks'
 import type { IPlayerContext } from '../../api/utils/IPlayerContext'
 import type { WorldLike } from '../../api/utils/WorldLike'
 
+export interface Vec3Like {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+}
+
+/** Structural Vec3 check so overloads work across duplicate vec3 module copies. */
+export function isVec3Like (value: unknown): value is Vec3Like {
+  if (value === null || typeof value !== 'object') {
+    return false
+  }
+  const v = value as Record<string, unknown>
+  return typeof v.x === 'number' && typeof v.y === 'number' && typeof v.z === 'number'
+}
+
 /** Java (int) cast of a double: truncates toward zero, NaN -> 0, clamps to int32. */
 export function javaInt (value: number): number {
   if (Number.isNaN(value)) {

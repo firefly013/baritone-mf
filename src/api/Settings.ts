@@ -886,7 +886,7 @@ Requires {@link #elytraRenderRaytraces}. */
   public readonly elytraAutoJump: Setting<boolean> = define<boolean>("Boolean", false, "Automatically path to and jump off of ledges to initiate elytra flight when grounded.")
   /** The seed used to generate chunks for long distance elytra path-finding in the nether.
 Defaults to 2b2t's nether seed. */
-  public readonly elytraNetherSeed: Setting<number> = define<number>("Long", 146008555100680, "The seed used to generate chunks for long distance elytra path-finding in the nether.\nDefaults to 2b2t's nether seed.")
+  public readonly elytraNetherSeed: Setting<number | bigint> = define<number | bigint>("Long", 146008555100680, "The seed used to generate chunks for long distance elytra path-finding in the nether.\nDefaults to 2b2t's nether seed.")
   /** Whether nether-pathfinder should generate terrain based on {@link #elytraNetherSeed}.
 If false all chunks that haven't been loaded are assumed to be air. */
   public readonly elytraPredictTerrain: Setting<boolean> = define<boolean>("Boolean", false, "Whether nether-pathfinder should generate terrain based on {@link #elytraNetherSeed}.\nIf false all chunks that haven't been loaded are assumed to be air.")

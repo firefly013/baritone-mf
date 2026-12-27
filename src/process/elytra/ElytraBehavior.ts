@@ -7,8 +7,12 @@
 //   used everywhere.
 // - ctx.minecraft().execute(...) becomes direct main-thread promise callbacks / microtasks (the
 //   main-thread JS event loop is the client thread).
-// - The Java single-thread solver executor becomes a queueMicrotask-deferred solver with the
-//   same pending/cancel state machine (Thread.interrupted checks read the solver handle).
+// - The Java single-thread solver executor is folded into tick(): under mineflayer's
+//   post-physics physicsTick ordering a solver context built at the end of tick N never matches
+//   the start of tick N+1, so deferred solving always ran twice (a wasted async solve plus the
+//   synchronous fallback). tick() calls solveAngles exactly once synchronously per flying tick,
+//   preserving upstream's 3-relaxation / 3-tick fallback semantics; onPostTick only refreshes the
+//   nearest path node.
 // - Firework attachment / tickCount come from the adapter EntityLike extension
 //   (getAttachedToTargetId / getTickCount), and firework data from ItemLike#getComponent('fireworks').
 
@@ -33,7 +37,7 @@ import { UnpackedSegment } from './UnpackedSegment'
 import { PathCalculationException } from './PathCalculationException'
 import { BuildLimitPathFinder } from './BuildLimitPathFinder'
 import { State } from './ElytraState'
-import { getDimensionInfo } from './elytraWorld'
+import { getDimensionInfo, isVec3Like } from './elytraWorld'
 import { getChunkSnapshot } from './elytraChunks'
 import type { IPlayerContext } from '../../api/utils/IPlayerContext'
 import type { ItemLike, PlayerLike } from '../../api/utils/PlayerLike'
@@ -74,10 +78,6 @@ function normalizeVec (a: Vec3): Vec3 {
   return length < 1.0e-4
     ? new Vec3(0, 0, 0)
     : new Vec3(a.x / length, a.y / length, a.z / length)
-}
-
-function vecEquals (a: Vec3, b: Vec3): boolean {
-  return a.x === b.x && a.y === b.y && a.z === b.z
 }
 
 function chunkPosOf (pos: BetterBlockPos): { x: number; z: number } {
@@ -577,7 +577,7 @@ class SolverContext {
   readonly aimProcessor: ITickableAimProcessor
   readonly boi: ReturnType<NetherPathfinderContext['getBoi']>
 
-  constructor (behavior: ElytraBehavior, async: boolean) {
+  constructor (behavior: ElytraBehavior) {
     this.path = behavior.pathManager.getPath()
     this.playerNear = behavior.pathManager.getNear()
 
@@ -586,40 +586,11 @@ class SolverContext {
     this.boundingBox = behavior.ctx.player().getBoundingBox()
     this.ignoreLava = behavior.ctx.player().isInLava()
 
-    let fireworkTicksExisted: number | null
-    if (async && behavior.deployedFireworkLastTick) {
-      const counter = behavior.nextTickBoostCounter
-      fireworkTicksExisted = counter[1]! > counter[0]! ? 0 : null
-    } else {
-      fireworkTicksExisted = behavior.getAttachedFirework()?.tickCount ?? null
-    }
+    const fireworkTicksExisted = behavior.getAttachedFirework()?.tickCount ?? null
     this.boost = new FireworkBoost(fireworkTicksExisted, behavior.minimumBoostTicks)
 
-    const aim: ITickableAimProcessor = behavior.baritone.getLookBehavior().getAimProcessor().fork()
-    if (async) {
-      // async computation is done at the end of a tick, advance by 1 to prepare for the next tick
-      aim.advance(1)
-    }
-    this.aimProcessor = aim
-
+    this.aimProcessor = behavior.baritone.getLookBehavior().getAimProcessor().fork()
     this.boi = behavior.npfContext.getBoi()
-  }
-
-  equals (o: unknown): boolean {
-    if (this === o) {
-      return true
-    }
-    if (o === null || o === undefined || (o as object).constructor !== SolverContext) {
-      return false
-    }
-    const other = o as SolverContext
-    return this.path === other.path // Contents aren't modified, just compare by reference
-      && this.playerNear === other.playerNear
-      && vecEquals(this.start, other.start)
-      && vecEquals(this.motion, other.motion)
-      && this.boundingBox.equals(other.boundingBox)
-      && this.ignoreLava === other.ignoreLava
-      && this.boost.equals(other.boost)
   }
 }
 
@@ -639,13 +610,6 @@ class Solution {
     readonly solvedPitch: boolean,
     readonly forceUseFirework: boolean
   ) {}
-}
-
-interface SolverHandle {
-  done: boolean
-  cancelled: boolean
-  result: Solution | null
-  error?: unknown
 }
 
 export class ElytraBehavior {
@@ -668,16 +632,10 @@ export class ElytraBehavior {
   remainingSetBackTicks = 0
   landingMode = false
   minimumBoostTicks = 0
-  deployedFireworkLastTick = false
-  readonly nextTickBoostCounter = [0, 0]
 
   bsi: BlockStateInterface | null = null
   readonly destination: BetterBlockPos
   readonly appendDestination: boolean
-
-  solver: SolverHandle | null = null
-  pendingSolution: Solution | null = null
-  solveNextTick = false
 
   timeLastCacheCull = 0
 
@@ -741,10 +699,8 @@ export class ElytraBehavior {
   }
 
   destroy (): void {
-    if (this.solver !== null) {
-      this.solver.cancelled = true
-      this.solver = null
-    }
+    // No background solver exists in this port (solveAngles runs synchronously in tick());
+    // kept for the upstream lifecycle call sites in ElytraProcess.
   }
 
   onTick (): void {
@@ -763,22 +719,6 @@ export class ElytraBehavior {
   }
 
   private onTick0 (): void {
-    // Fetch the previous solution, regardless of if it's going to be used
-    this.pendingSolution = null
-    if (this.solver !== null) {
-      if (this.solver.done) {
-        if (this.solver.error === undefined) {
-          this.pendingSolution = this.solver.result
-        }
-        // it doesn't matter if the solve failed since the solution can just be recalculated synchronously
-        this.solver = null
-      } else {
-        // avoid wasting more cycles on a hard solution, we'll do the work synchronously
-        this.solver.cancelled = true
-        this.solver = null
-      }
-    }
-
     this.updateFireworkAges()
     this.tickInventoryTransactions()
 
@@ -839,21 +779,13 @@ export class ElytraBehavior {
       this.logVerbose('vbonk')
     }
 
-    const solverContext = new SolverContext(this, false)
-    this.solveNextTick = true
-
-    // If there's no previously calculated solution to use, or the context used at the end of last tick doesn't match this tick
-    let solution: Solution | null
-    if (this.pendingSolution !== null && this.pendingSolution.context.equals(solverContext)) {
-      solution = this.pendingSolution
-    } else {
-      solution = this.solveAngles(solverContext, null)
-    }
-
-    if (this.deployedFireworkLastTick) {
-      this.nextTickBoostCounter[solverContext.boost.isBoosted() ? 1 : 0]!++
-      this.deployedFireworkLastTick = false
-    }
+    // Under mineflayer's post-physics physicsTick ordering, a SolverContext built at the end of
+    // tick N never matches the state at tick N+1's tick() (positions and motion have already
+    // changed), so the deferred solver would always be discarded after doing a full solve and
+    // tick() would solve a second time synchronously. Solve exactly once per flying tick,
+    // like upstream's synchronous fallback.
+    const solverContext = new SolverContext(this)
+    const solution = this.solveAngles(solverContext)
 
     const inLava = this.ctx.player().isInLava()
     if (inLava) {
@@ -884,35 +816,16 @@ export class ElytraBehavior {
   }
 
   onPostTick (event: TickEvent): void {
-    if (event.getType() === TickType.IN && this.solveNextTick) {
-      // We're at the end of the tick, the player's position likely updated and the closest path node could've
-      // changed. Updating it now will avoid unnecessary recalculation on the main thread.
+    if (event.getType() === TickType.IN) {
+      // The player's position likely updated at the end of the tick; updating the closest path
+      // node now avoids a stale nearest node on the next tick. No deferred solver is scheduled:
+      // tick() solves synchronously once per flying tick (see its comment on mineflayer's tick order).
       this.pathManager.updatePlayerNear()
-
-      const context = new SolverContext(this, true)
-      const handle: SolverHandle = { done: false, cancelled: false, result: null }
-      this.solver = handle
-      queueMicrotask(() => {
-        if (this.solver !== handle || handle.cancelled) {
-          handle.done = true
-          return
-        }
-        this.npfContext.acquireReadLock()
-        try {
-          handle.result = this.solveAngles(context, handle)
-        } catch (error) {
-          handle.error = error
-        } finally {
-          this.npfContext.releaseReadLock()
-          handle.done = true
-        }
-      })
-      this.solveNextTick = false
     }
   }
 
   // calls passable which requires a read lock
-  private solveAngles (context: SolverContext, handle: SolverHandle | null): Solution | null {
+  private solveAngles (context: SolverContext): Solution | null {
     const path = context.path
     const playerNear = this.landingMode ? path.size() - 1 : context.playerNear
     const start = context.start
@@ -925,7 +838,6 @@ export class ElytraBehavior {
       const minStep = playerNear
 
       for (let i = Math.min(playerNear + 20, path.size() - 1); i >= minStep; i--) {
-        if (handle !== null && handle.cancelled) return null // cancelled by the game thread
         const candidates: Pair<Vec3, number>[] = []
         for (const dy of heights) {
           if (relaxation === 0 || i === minStep) {
@@ -986,7 +898,7 @@ export class ElytraBehavior {
             // Yaw is trivial, just calculate the rotation required to face the destination
             const yaw = RotationUtils.calcRotationFromVec3d(start, dest, this.ctx.playerRotations()).getYaw()
 
-            const pitch = this.solvePitch(context, dest, relaxation, handle)
+            const pitch = this.solvePitch(context, dest, relaxation)
             if (pitch === null) {
               solution = new Solution(context, new Rotation(yaw, this.ctx.playerRotations().getPitch()), null, false, false)
               continue
@@ -1046,7 +958,6 @@ export class ElytraBehavior {
       this.ctx.playerController().processRightClick(player, this.ctx.world(), 'main_hand')
       this.minimumBoostTicks = 10 * (1 + (ElytraBehavior.getFireworkBoost(player.getItemInHand()) ?? 0))
       this.remainingFireworkTicks = 10
-      this.deployedFireworkLastTick = true
     }
   }
 
@@ -1226,8 +1137,7 @@ export class ElytraBehavior {
   private solvePitch (
     context: SolverContext,
     goal: Vec3,
-    relaxation: number,
-    handle: SolverHandle | null
+    relaxation: number
   ): { pitch: number; forceUseFirework: boolean } | null {
     const desperate = relaxation === 2
     const goodPitch = RotationUtils.calcRotationFromVec3d(context.start, goal, this.ctx.playerRotations()).getPitch()
@@ -1256,7 +1166,7 @@ export class ElytraBehavior {
     tests.push([ticks, context.boost.isBoosted() ? ticks : 0, 0])
 
     for (const [testTicks, testTicksBoosted, testTicksBoostDelay] of tests) {
-      const result = this.solvePitchWithin(context, goal, relaxation, pitches, testTicks, testTicksBoosted, testTicksBoostDelay, handle)
+      const result = this.solvePitchWithin(context, goal, relaxation, pitches, testTicks, testTicksBoosted, testTicksBoostDelay)
       if (result !== null) {
         return { pitch: result.pitch, forceUseFirework: false }
       }
@@ -1270,7 +1180,7 @@ export class ElytraBehavior {
         [ticks, 10, 1]
       ]
       for (const [testTicks, testTicksBoosted, testTicksBoostDelay] of testsBoost) {
-        const result = this.solvePitchWithin(context, goal, relaxation, pitches, testTicks, testTicksBoosted, testTicksBoostDelay, handle)
+        const result = this.solvePitchWithin(context, goal, relaxation, pitches, testTicks, testTicksBoosted, testTicksBoostDelay)
         if (result !== null) {
           return { pitch: result.pitch, forceUseFirework: true }
         }
@@ -1287,8 +1197,7 @@ export class ElytraBehavior {
     pitches: readonly number[],
     ticks: number,
     ticksBoosted: number,
-    ticksBoostDelay: number,
-    handle: SolverHandle | null
+    ticksBoostDelay: number
   ): PitchResult | null {
     // we are at a certain velocity, but we have a target velocity
     // what pitch would get us closest to our target velocity?
@@ -1309,7 +1218,6 @@ export class ElytraBehavior {
     const bestResults: PitchResult[] = []
 
     for (const pitch of pitches) {
-      if (handle !== null && handle.cancelled) return null
       const displacement = this.simulate(
         context,
         goalDelta,
@@ -1467,7 +1375,7 @@ export class ElytraBehavior {
       const state = this.bsi!.get0(x, y, z)
       return state.isAir() || MovementHelper.isLava(state)
     } else {
-      if (y >= this.ctx.world().getMaxY() + 1 || y < this.ctx.world().getMinY()) {
+      if (y >= this.ctx.world().getMaxY() || y < this.ctx.world().getMinY()) {
         return true
       }
       return !boi.get0(x, y, z)
@@ -1569,9 +1477,9 @@ export class ElytraBehavior {
         args[3] as number, args[4] as number, args[5] as number
       )
     }
-    if (args.length === 2 && args[0] instanceof Vec3) {
+    if (args.length === 2 && isVec3Like(args[0]) && isVec3Like(args[1])) {
       const start = args[0]
-      const end = args[1] as Vec3
+      const end = args[1]
       return this.raytracePoint(start.x, start.y, start.z, end.x, end.y, end.z)
     }
     const count = args[0] as number

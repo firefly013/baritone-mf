@@ -168,7 +168,7 @@ describe('ElytraCommand', () => {
     settings.elytraNetherSeed.value = 42
     harness.customGoal.recentGoal = new GoalBlock(1, 64, 2)
     manager.execute('elytra')
-    expect(settings.elytraNetherSeed.value).toBe(146008555100680)
+    expect(settings.elytraNetherSeed.value).toBe(146008555100680n)
     expect(texts().some(m => m.includes("It looks like you're on 2b2t. Terrain prediction can be used but new nether terrain can not be predicted on 2b2t."))).toBe(true)
     expect(texts().some(m => m.includes('Defaulting to the newer seed.'))).toBe(true)
   })

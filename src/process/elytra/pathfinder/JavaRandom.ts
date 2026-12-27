@@ -1,9 +1,11 @@
 // Port of the java.util.Random methods the nether terrain generator calls, bit for bit.
+import { seedToBigInt } from '../seed'
+
 export class JavaRandom {
   private seed: bigint
 
   constructor (seed: number | bigint) {
-    this.seed = BigInt.asUintN(48, BigInt(seed) ^ 0x5deece66dn)
+    this.seed = BigInt.asUintN(48, seedToBigInt(seed) ^ 0x5deece66dn)
   }
 
   private next (bits: number): number {

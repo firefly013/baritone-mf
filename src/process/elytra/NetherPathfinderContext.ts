@@ -29,7 +29,8 @@ import { PathCalculationException } from './PathCalculationException'
 import { UnpackedSegment } from './UnpackedSegment'
 import { ElytraWorkerClient, type ElytraWorkerLike } from './elytraWorkerClient'
 import { writeChunkDataFromSnapshot } from './elytraChunks'
-import { worldHeightOf } from './elytraWorld'
+import { isVec3Like, worldHeightOf } from './elytraWorld'
+import { seedToBigInt } from './seed'
 import { dimensionInfoFor, type DimensionInfo, type DimensionName } from '../../cache/DimensionInfo'
 import { BaritoneRegion } from './pathfinder/BaritoneRegion'
 import type { ElytraWorkerInitData, PathFindResultMessage } from './elytraProtocol'
@@ -41,6 +42,10 @@ const VISIBILITY = Object.freeze({
   NONE: 1,
   ANY: 2
 })
+
+// Scheduling quantum for the write queue: limits how long one setImmediate turn spends packing
+// chunks, yielding to ticks/events between batches without changing or dropping any work.
+const WRITE_BATCH_SIZE = 8
 
 export interface NetherPathfinderContextOptions {
   settings?: Settings
@@ -113,7 +118,7 @@ export class NetherPathfinderContext implements IElytraPathFinder {
   readonly minY: number
   private readonly maxHeight: number
   readonly context: NetherPathfinder
-  private readonly seed: number
+  private readonly seed: bigint
   private readonly dimension: Dimension
   private readonly settings: Settings
   private readonly worker: ElytraWorkerClient
@@ -122,7 +127,7 @@ export class NetherPathfinderContext implements IElytraPathFinder {
   private drainWaiters: Array<() => void> = []
   private destroyed = false
 
-  constructor (seed: number, cache: string | null, world: WorldLike, options: NetherPathfinderContextOptions = {}) {
+  constructor (seed: number | bigint, cache: string | null, world: WorldLike, options: NetherPathfinderContextOptions = {}) {
     this.settings = options.settings ?? new Settings()
     const info = resolveDimensionInfo(world, options, cache)
     let dim: Dimension
@@ -140,10 +145,11 @@ export class NetherPathfinderContext implements IElytraPathFinder {
       height = Math.min(height, 128)
     }
     this.maxHeight = height
-    this.context = new NetherPathfinder(seed, cache, dim, height)
-    this.seed = seed
+    const exactSeed = seedToBigInt(seed)
+    this.context = new NetherPathfinder(exactSeed, cache, dim, height)
+    this.seed = exactSeed
     this.worker = new ElytraWorkerClient({
-      seed,
+      seed: exactSeed,
       cacheDir: cache,
       dimension: dim,
       maxHeight: height,
@@ -180,25 +186,40 @@ export class NetherPathfinderContext implements IElytraPathFinder {
       return
     }
     this.writeQueue.push(operation)
-    if (!this.drainScheduled) {
-      this.drainScheduled = true
-      setImmediate(() => {
-        this.drainScheduled = false
-        this.drainWrites()
-      })
-    }
+    this.scheduleDrain()
   }
 
-  private drainWrites (): void {
+  private scheduleDrain (): void {
+    if (this.drainScheduled || this.destroyed) {
+      return
+    }
+    this.drainScheduled = true
+    setImmediate(() => {
+      this.drainBatch()
+    })
+  }
+
+  private drainBatch (): void {
     if (this.destroyed) {
+      this.drainScheduled = false
       this.writeQueue.length = 0
       this.resolveDrainWaiters()
       return
     }
-    while (this.writeQueue.length > 0) {
+    let processed = 0
+    while (this.writeQueue.length > 0 && processed < WRITE_BATCH_SIZE) {
       const operation = this.writeQueue.shift()!
       operation()
+      processed++
     }
+    if (this.writeQueue.length > 0) {
+      // Keep drainScheduled true and continue in the next immediate turn.
+      setImmediate(() => {
+        this.drainBatch()
+      })
+      return
+    }
+    this.drainScheduled = false
     this.resolveDrainWaiters()
   }
 
@@ -330,9 +351,9 @@ export class NetherPathfinderContext implements IElytraPathFinder {
         args[3] as number, args[4] as number, args[5] as number
       )
     }
-    if (args.length === 2 && args[0] instanceof Vec3) {
+    if (args.length === 2 && isVec3Like(args[0]) && isVec3Like(args[1])) {
       const start = args[0]
-      const end = args[1] as Vec3
+      const end = args[1]
       return this.raytracePoint(start.x, start.y, start.z, end.x, end.y, end.z)
     }
     if (args.length === 4) {
@@ -452,7 +473,7 @@ export class NetherPathfinderContext implements IElytraPathFinder {
     })
   }
 
-  getSeed (): number {
+  getSeed (): bigint {
     return this.seed
   }
 
