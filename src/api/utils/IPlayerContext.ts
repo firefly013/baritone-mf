@@ -11,6 +11,7 @@ import type { IPlayerController } from './IPlayerController'
 import type { IWorldData } from '../cache/IWorldData'
 import type { BlockPos } from './BlockPos'
 import type { Settings } from '../Settings'
+import type { IAimProcessor } from '../behavior/look/IAimProcessor'
 
 export abstract class IPlayerContext {
   abstract player(): PlayerLike
@@ -30,6 +31,9 @@ export abstract class IPlayerContext {
 
   /** Optional per-bot settings accessor (upstream uses the static BaritoneAPI settings). */
   settings?(): Settings
+
+  /** Optional aim processor accessor used by RotationUtils (wired to LookBehavior in the adapters). */
+  aimProcessor?(): IAimProcessor
 
   entitiesStream (): Iterable<EntityLike> {
     return this.entities()

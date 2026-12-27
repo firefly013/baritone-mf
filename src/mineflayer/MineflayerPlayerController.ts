@@ -5,7 +5,6 @@
 import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
 import registryLoader from 'prismarine-registry'
-import blockLoader from 'prismarine-block'
 import { BlockPos } from '../api/utils/BlockPos'
 import { Direction } from '../api/utils/Direction'
 import type { BlockHitResult } from '../api/utils/HitResult'
@@ -20,17 +19,11 @@ import type { PlayerLike } from '../api/utils/PlayerLike'
 import type { WorldLike } from '../api/utils/WorldLike'
 import type { Settings } from '../api/Settings'
 import type { BlockState } from '../utils/BlockState'
+import { ToolSet } from '../utils/ToolSet'
 
 const registry = registryLoader('1.21.4') as unknown as {
   effectsByName: Record<string, { id: number }>
   materials: Record<string, Record<string, number>>
-}
-const Block = blockLoader(registry as never) as unknown as {
-  fromStateId(stateId: number, biomeId: number): {
-    material: string
-    hardness: number
-    canHarvest(heldItemType: number | null): boolean | undefined
-  }
 }
 
 const ACTION_START_DESTROY_BLOCK = 0
@@ -159,22 +152,20 @@ export class MineflayerPlayerController implements IPlayerController {
    * Vanilla BlockState#getDestroyProgress per tick: toolSpeed / hardness / (canHarvest ? 30 : 100),
    * with Efficiency, Haste/Conduit Power, Mining Fatigue, water and airborne penalties.
    */
+  /**
+   * Vanilla Player#getDestroyProgress per tick: ToolSet.calculateSpeedVsBlock gives
+   * toolSpeed/hardness/(canHarvest?30:100) (including Efficiency), scaled here by the status
+   * effects and the underwater/airborne penalties from Player#getDestroyProgress.
+   */
   private destroyDelta (state: BlockState): number {
     const player = this.host.player()
     if (player.isCreative()) {
       return 1
     }
-    const pBlock = Block.fromStateId(state.stateId, 0)
-    const hardness = pBlock.hardness
-    if (hardness === -1) {
-      return 0
-    }
     const item = player.getItemInHand()
-    const heldItemType = item.isEmpty() ? null : item.type
-    const materialTools = registry.materials[pBlock.material]
-    let speed = 1
-    if (heldItemType !== null && materialTools !== undefined && materialTools[heldItemType] !== undefined) {
-      speed = materialTools[heldItemType]!
+    let delta = ToolSet.calculateSpeedVsBlock(item.isEmpty() ? null : item, state)
+    if (delta < 0) {
+      return 0
     }
     const enchantments = item.enchantments ?? []
     const getEnchant = (name: string): number => {
@@ -182,12 +173,6 @@ export class MineflayerPlayerController implements IPlayerController {
         if (ench.name.includes(name)) return ench.level
       }
       return 0
-    }
-    if (speed > 1) {
-      const efficiency = getEnchant('efficiency')
-      if (efficiency > 0) {
-        speed += efficiency * efficiency + 1
-      }
     }
     const effects = (this.bot.entity as unknown as { effects?: Record<number, { amplifier?: number }> }).effects ?? {}
     const getEffect = (name: string): number => {
@@ -198,24 +183,19 @@ export class MineflayerPlayerController implements IPlayerController {
     }
     const haste = Math.max(getEffect('Haste'), getEffect('ConduitPower'))
     if (haste > 0) {
-      speed *= 1 + 0.2 * haste
+      delta *= 1 + 0.2 * haste
     }
     const fatigue = getEffect('MiningFatigue')
     if (fatigue > 0) {
-      speed *= Math.pow(0.3, Math.min(fatigue, 4))
+      delta *= Math.pow(0.3, Math.min(fatigue, 4))
     }
     if (player.isInWater() && getEnchant('aqua_affinity') === 0) {
-      speed /= 5
+      delta /= 5
     }
     if (!player.onGround()) {
-      speed /= 5
+      delta /= 5
     }
-    const canHarvest = pBlock.canHarvest(heldItemType) === true
-    const multiplier = canHarvest ? 30 : 100
-    if (hardness === 0) {
-      return 1
-    }
-    return speed / hardness / multiplier
+    return delta
   }
 
   onPlayerDamageBlock (pos: BlockPos, side: Direction): boolean {

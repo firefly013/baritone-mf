@@ -20,6 +20,7 @@ import type { HitResult } from '../api/utils/HitResult'
 import type { IWorldData } from '../api/cache/IWorldData'
 import type { Settings } from '../api/Settings'
 import type { WorldBorderLike } from '../api/utils/WorldBorderLike'
+import type { IAimProcessor } from '../api/behavior/look/IAimProcessor'
 
 const ENTITY_DEFAULT_WIDTH = 0.6
 const ENTITY_DEFAULT_HEIGHT = 1.8
@@ -143,6 +144,10 @@ export class MineflayerPlayerContext extends IPlayerContext {
 
   settings (): Settings {
     return this.baritone.settings()
+  }
+
+  aimProcessor (): IAimProcessor {
+    return this.baritone.getLookBehavior().getAimProcessor()
   }
 
   override playerRotations (): Rotation {
