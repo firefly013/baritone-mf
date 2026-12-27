@@ -24,6 +24,8 @@ export interface InventoryLike {
   getItem(slot: number): ItemLike
 }
 
+export type EquipmentSlot = 'mainhand' | 'offhand' | 'feet' | 'legs' | 'chest' | 'head'
+
 export interface FoodDataLike {
   getFoodLevel(): number
 }
@@ -85,6 +87,8 @@ export interface PlayerLike {
   getEffect(effect: string): EffectInstanceLike | null
   getAttributeValue(attribute: string): number
   getItemInHand(): ItemLike
+  /** Upstream LocalPlayer#getItemBySlot(EquipmentSlot); adapters supply armor/offhand equipment. */
+  getItemBySlot?(slot: EquipmentSlot): ItemLike
   isHandsBusy(): boolean
   swing(): void
   isCreative(): boolean

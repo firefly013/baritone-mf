@@ -7,6 +7,8 @@ import type { IPlayerContext } from '../api/utils/IPlayerContext'
 import type { IWorldData } from '../api/cache/IWorldData'
 import type { ICachedRegion } from '../api/cache/ICachedRegion'
 import type { LoadedChunkSource } from './WorldView'
+import type { WorldBorderLike } from '../api/utils/WorldBorderLike'
+import { BetterWorldBorder } from './BetterWorldBorder'
 
 const AIR = BlockState.fromStateId(0)
 // Mirrors upstream's 1 << CACHE_BITS (64k entries) memo while a search has claimed it.
@@ -15,12 +17,22 @@ const CACHE_LIMIT = 65536
 export interface BlockStateInterfaceOptions {
   /** When false, reads only the cached 2-bit world (upstream `pathThroughCachedOnly`). */
   useTheRealWorld?: boolean
+  /** Upstream BlockStateInterface#worldBorder; defaults to the vanilla world border. */
+  worldBorder?: WorldBorderLike
+}
+
+const VANILLA_DEFAULT_WORLD_BORDER: WorldBorderLike = {
+  getMinX: () => -29_999_984,
+  getMaxX: () => 29_999_984,
+  getMinZ: () => -29_999_984,
+  getMaxZ: () => 29_999_984
 }
 
 export class BlockStateInterface {
   readonly minY: number
   readonly maxY: number
   readonly height: number
+  readonly worldBorder: BetterWorldBorder
   private readonly loaded: LoadedChunkSource
   private readonly worldData: IWorldData | null
   private readonly useTheRealWorld: boolean
@@ -31,6 +43,7 @@ export class BlockStateInterface {
     this.loaded = loaded
     this.worldData = worldData
     this.useTheRealWorld = options.useTheRealWorld ?? true
+    this.worldBorder = new BetterWorldBorder(options.worldBorder ?? VANILLA_DEFAULT_WORLD_BORDER)
     this.minY = loaded.minY
     this.height = loaded.height
     this.maxY = this.minY + this.height - 1
@@ -115,7 +128,10 @@ export class BlockStateInterface {
 
   /** Fresh interface over the player's current world (upstream `new BlockStateInterface(ctx)`). */
   static get (ctx: IPlayerContext, pos: BlockPos): BlockState {
-    return new BlockStateInterface(ctx.world(), ctx.worldData(), { useTheRealWorld: true }).get0(pos.x, pos.y, pos.z)
+    return new BlockStateInterface(ctx.world(), ctx.worldData(), {
+      useTheRealWorld: !(ctx.settings?.().pathThroughCachedOnly?.value ?? false),
+      worldBorder: ctx.world().getWorldBorder?.()
+    }).get0(pos.x, pos.y, pos.z)
   }
 
   static getBlock (ctx: IPlayerContext, pos: BlockPos): BlockDef {
