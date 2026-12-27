@@ -1,0 +1,1856 @@
+// Ported from Baritone (LGPL-3.0): Minecraft 1.21.4 BlockItem#getStateForPlacement /
+// BlockState#canSurvive behaviour needed by BuilderProcess, InventoryBehavior and
+// InventoryHelper.
+//
+// TS adaptations:
+// - Minecraft Level/BlockPlaceContext are replaced by WorldLike/PlayerLike/ItemLike and a
+//   BlockPlaceContext class mirroring net.minecraft.world.item.context.BlockPlaceContext.
+// - Block collision/support shapes come from prismarine-block's state shapes (static shapes),
+//   matching the rest of this port (BlockClip, PlacementPlausible, VecUtils).
+// - Level#hasNeighborSignal has no mineflayer equivalent. WorldLike may optionally expose
+//   hasNeighborSignal(pos); otherwise this helper reads the loaded neighbouring block states
+//   for the standard signal sources (see hasNeighborSignal below).
+// - Item -> BlockItem mapping is the exact 1.21.4 Items registry table extracted from the
+//   1.21.4 server jar: every item sharing a block registry name is a BlockItem except "wheat"
+//   (a plain Item), plus the 13 ItemNameBlockItem aliases below.
+
+import type { WorldLike } from '../api/utils/WorldLike'
+import type { ItemLike, PlayerLike } from '../api/utils/PlayerLike'
+import { Direction } from '../api/utils/Direction'
+import { BlockPos } from '../api/utils/BlockPos'
+import type { InteractionHand } from '../api/utils/IPlayerController'
+import type { BlockHitResult } from '../api/utils/HitResult'
+import { BlockState, type BlockDef } from './BlockState'
+import { getBlockDefForName, normalizeBlockName, registry } from './BlockRegistry'
+import { isCollisionShapeFullBlock, isFluidSource } from './BlockSemantics'
+import { MovementHelper } from '../pathing/movement/MovementHelper'
+
+const EPS = 1e-7
+const DEG_TO_RAD = Math.PI / 180
+
+// Item names that differ from the block they place (1.21.4 Items.java ItemNameBlockItem entries).
+const BLOCK_ITEM_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['redstone', 'redstone_wire'],
+  ['string', 'tripwire'],
+  ['wheat_seeds', 'wheat'],
+  ['cocoa_beans', 'cocoa'],
+  ['pumpkin_seeds', 'pumpkin_stem'],
+  ['melon_seeds', 'melon_stem'],
+  ['carrot', 'carrots'],
+  ['potato', 'potatoes'],
+  ['torchflower_seeds', 'torchflower_crop'],
+  ['pitcher_pod', 'pitcher_crop'],
+  ['beetroot_seeds', 'beetroots'],
+  ['sweet_berries', 'sweet_berry_bush'],
+  ['glow_berries', 'cave_vines']
+])
+
+// Items whose registry name also exists as a block name, but which are not BlockItems.
+const NON_BLOCK_ITEM_BLOCK_NAME_COLLISIONS = new Set(['wheat'])
+
+interface RegistryBlockNames {
+  blocksByName: Record<string, unknown>
+}
+
+function hasRegistryBlock (name: string): boolean {
+  const data = registry as unknown as RegistryBlockNames
+  return Object.prototype.hasOwnProperty.call(data.blocksByName, name)
+}
+
+/**
+ * The BlockItem's Block for an ItemLike/name, or null when the item is not a BlockItem.
+ * Mirrors `stack.getItem() instanceof BlockItem ? ((BlockItem) item).getBlock() : null`.
+ */
+export function blockForBlockItem (item: ItemLike | string): BlockDef | null {
+  const raw = typeof item === 'string' ? item : item.name ?? ''
+  const name = normalizeBlockName(raw)
+  if (name.length === 0 || NON_BLOCK_ITEM_BLOCK_NAME_COLLISIONS.has(name)) {
+    return null
+  }
+  const blockName = BLOCK_ITEM_ALIASES.get(name) ?? name
+  if (!hasRegistryBlock(blockName)) {
+    return null
+  }
+  return getBlockDefForName(blockName)
+}
+
+export function isBlockItem (item: ItemLike | string): boolean {
+  return blockForBlockItem(item) !== null
+}
+
+const DIRT_TAG = new Set([
+  'dirt', 'grass_block', 'podzol', 'coarse_dirt', 'mycelium', 'rooted_dirt',
+  'moss_block', 'pale_moss_block', 'mud', 'muddy_mangrove_roots'
+])
+const SAND_TAG = new Set(['sand', 'red_sand', 'suspicious_sand'])
+const TERRACOTTA_TAG = new Set([
+  'terracotta', 'white_terracotta', 'orange_terracotta', 'magenta_terracotta',
+  'light_blue_terracotta', 'yellow_terracotta', 'lime_terracotta', 'pink_terracotta',
+  'gray_terracotta', 'light_gray_terracotta', 'cyan_terracotta', 'purple_terracotta',
+  'blue_terracotta', 'brown_terracotta', 'green_terracotta', 'red_terracotta',
+  'black_terracotta'
+])
+const SMALL_DRIPLEAF_PLACEABLE = new Set(['clay', 'moss_block'])
+const JUNGLE_LOGS = new Set([
+  'jungle_log', 'jungle_wood', 'stripped_jungle_log', 'stripped_jungle_wood'
+])
+const BAMBOO_PLANTABLE_ON = new Set([
+  ...SAND_TAG, ...DIRT_TAG, 'bamboo', 'bamboo_sapling', 'gravel', 'suspicious_gravel'
+])
+const FARMLAND = 'farmland'
+
+function isDirtTaggable (name: string): boolean {
+  return DIRT_TAG.has(name)
+}
+
+function isSandTaggable (name: string): boolean {
+  return SAND_TAG.has(name)
+}
+
+function isAzaleaPlaceableOn (name: string): boolean {
+  return isDirtTaggable(name) || isSandTaggable(name) || TERRACOTTA_TAG.has(name) ||
+    name === 'snow_block' || name === 'powder_snow'
+}
+
+function isBigDripleafPlaceableOn (name: string): boolean {
+  return SMALL_DRIPLEAF_PLACEABLE.has(name) || isDirtTaggable(name) || name === FARMLAND
+}
+
+function isFenceGateName (name: string): boolean {
+  return name.endsWith('_fence_gate')
+}
+
+function isFenceName (name: string): boolean {
+  return name.endsWith('_fence')
+}
+
+function isWoodenFenceName (name: string): boolean {
+  return isFenceName(name) && name !== 'nether_brick_fence'
+}
+
+function isPaneName (name: string): boolean {
+  return name.endsWith('_pane') || name === 'iron_bars'
+}
+
+function isWallBlockName (name: string): boolean {
+  return name.endsWith('_wall')
+}
+
+function isLeavesName (name: string): boolean {
+  return name.endsWith('_leaves')
+}
+
+function isStairsName (name: string): boolean {
+  return name.endsWith('_stairs')
+}
+
+function isSlabName (name: string): boolean {
+  return name.endsWith('_slab')
+}
+
+function isTrapdoorName (name: string): boolean {
+  return name.endsWith('_trapdoor')
+}
+
+function isDoorName (name: string): boolean {
+  return name.endsWith('_door')
+}
+
+function isBedName (name: string): boolean {
+  return name.endsWith('_bed')
+}
+
+function isWallTorchName (name: string): boolean {
+  return name === 'wall_torch' || name.endsWith('_wall_torch')
+}
+
+function isTorchName (name: string): boolean {
+  return name === 'torch' || name === 'soul_torch' || name === 'redstone_torch' ||
+    isWallTorchName(name)
+}
+
+function isWallSignName (name: string): boolean {
+  return name.endsWith('_wall_sign')
+}
+
+function isWallHangingSignName (name: string): boolean {
+  return name.endsWith('_wall_hanging_sign')
+}
+
+function isWallBannerName (name: string): boolean {
+  return name.endsWith('_wall_banner')
+}
+
+function isWallSkullName (name: string): boolean {
+  return name.endsWith('_wall_skull') || name.endsWith('_wall_head')
+}
+
+function isSkullName (name: string): boolean {
+  return name.endsWith('_skull') || name.endsWith('_head')
+}
+
+function isCropName (name: string): boolean {
+  return name === 'wheat' || name === 'carrots' || name === 'potatoes' || name === 'beetroots' ||
+    name === 'melon_stem' || name === 'pumpkin_stem' || name === 'torchflower_crop' ||
+    name === 'pitcher_crop' || name === 'attached_melon_stem' || name === 'attached_pumpkin_stem'
+}
+
+function isFlowerPotBlock (name: string): boolean {
+  return name === 'flower_pot' || name.startsWith('potted_')
+}
+
+function isBaseStoneOverworld (name: string): boolean {
+  return name === 'stone' || name === 'granite' || name === 'diorite' || name === 'andesite' ||
+    name === 'deepslate' || name === 'tuff' || name === 'dripstone_block' || name === 'calcite'
+}
+
+function defaultStateOf (name: string): BlockState {
+  return BlockState.fromName(name)
+}
+
+function withProps (name: string, props: Record<string, string | number | boolean>): BlockState {
+  return BlockState.fromName(name, props)
+}
+
+function arePositionsEqual (a: BlockPos, b: BlockPos): boolean {
+  return a.getX() === b.getX() && a.getY() === b.getY() && a.getZ() === b.getZ()
+}
+
+// ---------------------------------------------------------------------------
+// Support geometry helpers
+// ---------------------------------------------------------------------------
+
+type Box = readonly [number, number, number, number, number, number]
+type Rect = readonly [number, number, number, number] // u1, v1, u2, v2
+
+function supportShapes (state: BlockState): number[][] {
+  if (state.isAir()) return []
+  const name = state.getName()
+  // BlockBehaviour.BlockStateBase#getBlockSupportShape overrides: LeavesBlock returns empty,
+  // ScaffoldingBlock's empty-context collision shape is empty (see BlockSemantics).
+  if (isLeavesName(name) || name === 'scaffolding') return []
+  return state.getShapes()
+}
+
+function toBox (raw: number[]): Box | null {
+  if (raw.length !== 6) return null
+  const x1 = raw[0]!
+  const y1 = raw[1]!
+  const z1 = raw[2]!
+  const x2 = raw[3]!
+  const y2 = raw[4]!
+  const z2 = raw[5]!
+  if (![x1, y1, z1, x2, y2, z2].every(Number.isFinite)) return null
+  return [Math.min(x1, x2), Math.min(y1, y2), Math.min(z1, z2), Math.max(x1, x2), Math.max(y1, y2), Math.max(z1, z2)]
+}
+
+/** Projects boxes touching the given face plane into a 2D tangent-plane rectangle. */
+function faceProjections (shapes: number[][], dir: Direction): Rect[] {
+  const projections: Rect[] = []
+  for (const raw of shapes) {
+    const box = toBox(raw)
+    if (box === null) continue
+    const [x1, y1, z1, x2, y2, z2] = box
+    if (dir === Direction.UP) {
+      if (y2 >= 1 - EPS) projections.push([x1, z1, x2, z2])
+    } else if (dir === Direction.DOWN) {
+      if (y1 <= EPS) projections.push([x1, z1, x2, z2])
+    } else if (dir === Direction.NORTH) {
+      if (z1 <= EPS) projections.push([x1, y1, x2, y2])
+    } else if (dir === Direction.SOUTH) {
+      if (z2 >= 1 - EPS) projections.push([x1, y1, x2, y2])
+    } else if (dir === Direction.WEST) {
+      if (x1 <= EPS) projections.push([z1, y1, z2, y2])
+    } else {
+      if (x2 >= 1 - EPS) projections.push([z1, y1, z2, y2])
+    }
+  }
+  return projections
+}
+
+function rectCovered (rects: readonly Rect[], target: Rect): boolean {
+  const [tu1, tv1, tu2, tv2] = target
+  if (tu2 - tu1 <= EPS || tv2 - tv1 <= EPS) return false
+  if (rects.length === 0) return false
+  const us = new Set<number>([tu1, tu2])
+  const vs = new Set<number>([tv1, tv2])
+  for (const [u1, v1, u2, v2] of rects) {
+    us.add(Math.min(tu2, Math.max(tu1, u1)))
+    us.add(Math.min(tu2, Math.max(tu1, u2)))
+    vs.add(Math.min(tv2, Math.max(tv1, v1)))
+    vs.add(Math.min(tv2, Math.max(tv1, v2)))
+  }
+  const uSorted = [...us].sort((a, b) => a - b)
+  const vSorted = [...vs].sort((a, b) => a - b)
+  for (let i = 0; i < uSorted.length - 1; i++) {
+    const u0 = uSorted[i]!
+    const u1 = uSorted[i + 1]!
+    if (u1 - u0 <= EPS) continue
+    const umid = (u0 + u1) / 2
+    for (let j = 0; j < vSorted.length - 1; j++) {
+      const v0 = vSorted[j]!
+      const v1 = vSorted[j + 1]!
+      if (v1 - v0 <= EPS) continue
+      const vmid = (v0 + v1) / 2
+      let covered = false
+      for (const [ru1, rv1, ru2, rv2] of rects) {
+        if (umid >= ru1 - EPS && umid <= ru2 + EPS && vmid >= rv1 - EPS && vmid <= rv2 + EPS) {
+          covered = true
+          break
+        }
+      }
+      if (!covered) return false
+    }
+  }
+  return true
+}
+
+type SupportType = 'full' | 'center' | 'rigid'
+const FULL_FACE: Rect = [0, 0, 1, 1]
+const CENTER_FACE: Rect = [7 / 16, 7 / 16, 9 / 16, 9 / 16]
+const RIGID_FACE: Rect = [2 / 16, 2 / 16, 14 / 16, 14 / 16]
+
+function isFaceSturdy (state: BlockState, dir: Direction, type: SupportType = 'full'): boolean {
+  if (state.isAir()) return false
+  const projections = faceProjections(supportShapes(state), dir)
+  const target = type === 'full' ? FULL_FACE : type === 'center' ? CENTER_FACE : RIGID_FACE
+  return rectCovered(projections, target)
+}
+
+function isFaceSturdyAt (world: WorldLike, pos: BlockPos, dir: Direction, type: SupportType = 'full'): boolean {
+  return isFaceSturdy(world.getBlockState(pos), dir, type)
+}
+
+function canSupportCenter (world: WorldLike, pos: BlockPos, dir: Direction): boolean {
+  const state = world.getBlockState(pos)
+  if (dir === Direction.DOWN && isFenceGateName(state.getName())) {
+    return false
+  }
+  return isFaceSturdy(state, dir, 'center')
+}
+
+function canSupportRigidBlock (world: WorldLike, pos: BlockPos): boolean {
+  return isFaceSturdy(world.getBlockState(pos), Direction.UP, 'rigid')
+}
+
+/** Support face check used by wall attachments: support is at pos.relative(dir), facing -dir. */
+function canAttachTo (world: WorldLike, pos: BlockPos, dir: Direction, type: SupportType = 'full'): boolean {
+  const supportPos = pos.relative(dir)
+  return isFaceSturdyAt(world, supportPos, dir.getOpposite(), type)
+}
+
+function isSolidRender (world: WorldLike, pos: BlockPos): boolean {
+  const state = world.getBlockState(pos)
+  if (state.isAir()) return false
+  const name = state.getName()
+  if (isLeavesName(name) || name === 'glass' || name.includes('_stained_glass') ||
+    name === 'barrier' || name === 'light') {
+    return false
+  }
+  return isCollisionShapeFullBlock(state)
+}
+
+function isWaterSourceFluid (state: BlockState): boolean {
+  return state.getFluidState().isWater() && isFluidSource(state)
+}
+
+interface SignalWorld extends WorldLike {
+  hasNeighborSignal?(pos: BlockPos): boolean
+}
+
+function isSignalSourceState (state: BlockState): boolean {
+  const name = state.getName()
+  if (name === 'redstone_block') return true
+  if (name === 'redstone_torch' || name === 'redstone_wall_torch') {
+    return state.getValue('lit') === true
+  }
+  if (name === 'lever' || name.endsWith('_button')) {
+    return state.getValue('powered') === true
+  }
+  if (name === 'repeater' || name === 'comparator') {
+    return state.getValue('powered') === true
+  }
+  if (name === 'redstone_wire') {
+    return Number(state.getValue('power') ?? 0) > 0
+  }
+  if (name === 'powered_rail' || name === 'detector_rail' || name === 'activator_rail') {
+    return state.getValue('powered') === true
+  }
+  return false
+}
+
+function hasNeighborSignal (world: WorldLike, pos: BlockPos): boolean {
+  const hook = (world as SignalWorld).hasNeighborSignal
+  if (typeof hook === 'function') {
+    return hook.call(world, pos)
+  }
+  for (const dir of Direction.values()) {
+    const neighbor = world.getBlockState(pos.relative(dir))
+    if (isSignalSourceState(neighbor)) {
+      return true
+    }
+  }
+  return false
+}
+
+// ---------------------------------------------------------------------------
+// BlockPlaceContext
+// ---------------------------------------------------------------------------
+
+/** Direction.getNearest for all 6 directions (net.minecraft.core.Direction#orderedByNearest). */
+function orderedByNearest (player: PlayerLike): Direction[] {
+  const xRot = player.getXRot() * DEG_TO_RAD
+  const yRot = -player.getYRot() * DEG_TO_RAD
+  const sinPitch = Math.sin(xRot)
+  const cosPitch = Math.cos(xRot)
+  const sinYaw = Math.sin(yRot)
+  const cosYaw = Math.cos(yRot)
+  const east = sinYaw > 0
+  const up = sinPitch < 0
+  const south = cosYaw > 0
+  const f6 = east ? sinYaw : -sinYaw
+  const f7 = up ? -sinPitch : sinPitch
+  const f8 = south ? cosYaw : -cosYaw
+  const f9 = f6 * cosPitch
+  const f10 = f8 * cosPitch
+  const dirX = east ? Direction.EAST : Direction.WEST
+  const dirY = up ? Direction.UP : Direction.DOWN
+  const dirZ = south ? Direction.SOUTH : Direction.NORTH
+  const order = (a: Direction, b: Direction, c: Direction): Direction[] => [
+    a, b, c, c.getOpposite(), b.getOpposite(), a.getOpposite()
+  ]
+  if (f6 > f8) {
+    if (f7 > f9) return order(dirY, dirX, dirZ)
+    if (f10 > f7) return order(dirX, dirZ, dirY)
+    return order(dirX, dirY, dirZ)
+  }
+  if (f7 > f10) return order(dirY, dirZ, dirX)
+  if (f9 > f7) return order(dirZ, dirX, dirY)
+  return order(dirZ, dirY, dirX)
+}
+
+function stackIsBlockItemOfState (stack: ItemLike | null, state: BlockState): boolean {
+  if (stack === null || stack.isEmpty()) return false
+  const block = blockForBlockItem(stack)
+  return block !== null && block.id === state.getBlock().id
+}
+
+/**
+ * BlockState#canBeReplaced(BlockPlaceContext): replaceable tag and not placing the same item.
+ * Builder placement targets are always replaceable blocks (air/water/plants), so the
+ * block-specific Slab/SnowLayer/etc. context overrides do not change builder decisions.
+ */
+function blockCanBeReplacedWithContext (state: BlockState, context: BlockPlaceContext): boolean {
+  return MovementHelper.canBeReplaced(state) && !stackIsBlockItemOfState(context.getItemInHand(), state)
+}
+
+export class BlockPlaceContext {
+  readonly world: WorldLike
+  readonly player: PlayerLike
+  readonly hand: InteractionHand
+  readonly itemStack: ItemLike | null
+  readonly hitResult: BlockHitResult
+  readonly relativePos: BlockPos
+  readonly replaceClicked: boolean
+
+  constructor (
+    world: WorldLike,
+    player: PlayerLike,
+    hand: InteractionHand,
+    itemStack: ItemLike | null,
+    hitResult: BlockHitResult
+  ) {
+    this.world = world
+    this.player = player
+    this.hand = hand
+    this.itemStack = itemStack
+    this.hitResult = hitResult
+    this.relativePos = hitResult.getBlockPos().relative(hitResult.getDirection())
+    this.replaceClicked = blockCanBeReplacedWithContext(world.getBlockState(hitResult.getBlockPos()), this)
+  }
+
+  getClickedPos (): BlockPos {
+    return this.replaceClicked ? this.hitResult.getBlockPos() : this.relativePos
+  }
+
+  canPlace (): boolean {
+    return this.replaceClicked ||
+      blockCanBeReplacedWithContext(this.world.getBlockState(this.getClickedPos()), this)
+  }
+
+  replacingClickedOnBlock (): boolean {
+    return this.replaceClicked
+  }
+
+  getNearestLookingDirection (): Direction {
+    return orderedByNearest(this.player)[0]!
+  }
+
+  getNearestLookingVerticalDirection (): Direction {
+    return this.player.getXRot() < 0 ? Direction.UP : Direction.DOWN
+  }
+
+  getNearestLookingDirections (): Direction[] {
+    const directions = orderedByNearest(this.player)
+    if (this.replaceClicked) {
+      return directions
+    }
+    const opposite = this.getClickedFace().getOpposite()
+    const index = directions.indexOf(opposite)
+    if (index > 0) {
+      directions.splice(index, 1)
+      directions.unshift(opposite)
+    }
+    return directions
+  }
+
+  getClickedFace (): Direction {
+    return this.hitResult.getDirection()
+  }
+
+  getClickLocation (): ReturnType<BlockHitResult['getLocation']> {
+    return this.hitResult.getLocation()
+  }
+
+  isInside (): boolean {
+    return this.hitResult.isInside()
+  }
+
+  getItemInHand (): ItemLike | null {
+    return this.itemStack
+  }
+
+  getPlayer (): PlayerLike {
+    return this.player
+  }
+
+  getHand (): InteractionHand {
+    return this.hand
+  }
+
+  getLevel (): WorldLike {
+    return this.world
+  }
+
+  getHorizontalDirection (): Direction {
+    return Direction.fromYRot(this.player.getYRot())
+  }
+
+  getRotation (): number {
+    return this.player.getYRot()
+  }
+
+  isSecondaryUseActive (): boolean {
+    // LocalPlayer#isShiftKeyDown; PlayerLike exposes the combined crouch/sneak state.
+    return this.player.isCrouching()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Placement state helpers
+// ---------------------------------------------------------------------------
+
+function signRotation (yRot: number): number {
+  // RotationSegment.convertToSegment(yRot + 180): Math.round(f * (16 / 360)) & 15
+  return Math.floor((yRot + 180) * (16 / 360) + 0.5) & 15
+}
+
+function directionToRotation (dir: Direction): number {
+  // RotationSegment.convertToSegment(Direction) for horizontal directions.
+  return dir.get2DDataValue() << 2
+}
+
+function slabState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const pos = context.getClickedPos()
+  const existing = context.getLevel().getBlockState(pos)
+  if (existing.getBlock().name === name && existing.hasProperty('type')) {
+    return withProps(name, { type: 'double', waterlogged: false })
+  }
+  const clickedFace = context.getClickedFace()
+  const top = clickedFace === Direction.DOWN ||
+    (clickedFace !== Direction.UP && context.getClickLocation().y - pos.y > 0.5)
+  return withProps(name, {
+    type: top ? 'top' : 'bottom',
+    waterlogged: sourceWater
+  })
+}
+
+function stairsShape (state: BlockState, world: WorldLike, pos: BlockPos): string {
+  const facing = Direction.byName(String(state.getValue('facing')))!
+  const half = state.getValue('half')
+  const behindPos = pos.relative(facing)
+  const behind = world.getBlockState(behindPos)
+  if (isStairsName(behind.getBlock().name) && behind.getValue('half') === half) {
+    const behindFacing = Direction.byName(String(behind.getValue('facing')))
+    if (behindFacing !== null && behindFacing.getAxis() !== facing.getAxis() &&
+      stairsCanTakeShape(state, world, pos, behindFacing.getOpposite())) {
+      return behindFacing === facing.getCounterClockWise() ? 'outer_left' : 'outer_right'
+    }
+  }
+  const forwardPos = pos.relative(facing.getOpposite())
+  const forward = world.getBlockState(forwardPos)
+  if (isStairsName(forward.getBlock().name) && forward.getValue('half') === half) {
+    const forwardFacing = Direction.byName(String(forward.getValue('facing')))
+    if (forwardFacing !== null && forwardFacing.getAxis() !== facing.getAxis() &&
+      stairsCanTakeShape(state, world, pos, forwardFacing)) {
+      return forwardFacing === facing.getCounterClockWise() ? 'inner_left' : 'inner_right'
+    }
+  }
+  return 'straight'
+}
+
+function stairsCanTakeShape (state: BlockState, world: WorldLike, pos: BlockPos, dir: Direction): boolean {
+  const other = world.getBlockState(pos.relative(dir))
+  return !isStairsName(other.getBlock().name) ||
+    other.getValue('facing') !== state.getValue('facing') ||
+    other.getValue('half') !== state.getValue('half')
+}
+
+function stairsState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const clickedFace = context.getClickedFace()
+  const pos = context.getClickedPos()
+  const top = clickedFace === Direction.DOWN ||
+    (clickedFace !== Direction.UP && context.getClickLocation().y - pos.y > 0.5)
+  const facing = context.getHorizontalDirection()
+  const base = withProps(name, {
+    facing: facing.name,
+    half: top ? 'top' : 'bottom',
+    waterlogged: sourceWater
+  })
+  const shape = stairsShape(base, context.getLevel(), pos)
+  return withProps(name, {
+    facing: facing.name,
+    half: top ? 'top' : 'bottom',
+    shape,
+    waterlogged: sourceWater
+  })
+}
+
+function trapdoorState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const clickedFace = context.getClickedFace()
+  const pos = context.getClickedPos()
+  let facing: string
+  let half: string
+  if (context.replacingClickedOnBlock() || !clickedFace.getAxis().isVertical()) {
+    facing = context.getHorizontalDirection().getOpposite().name
+    half = clickedFace === Direction.UP ? 'bottom' : 'top'
+  } else {
+    facing = clickedFace.name
+    half = context.getClickLocation().y - pos.y > 0.5 ? 'top' : 'bottom'
+  }
+  const powered = hasNeighborSignal(context.getLevel(), pos)
+  return withProps(name, {
+    facing,
+    half,
+    open: powered,
+    powered,
+    waterlogged: sourceWater
+  })
+}
+
+function doorHinge (context: BlockPlaceContext): 'left' | 'right' {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const facing = context.getHorizontalDirection()
+  const above = pos.above()
+  const ccw = facing.getCounterClockWise()
+  const cw = facing.getClockWise()
+  const ccwPos = pos.relative(ccw)
+  const ccwAbove = above.relative(ccw)
+  const cwPos = pos.relative(cw)
+  const cwAbove = above.relative(cw)
+  const ccwState = world.getBlockState(ccwPos)
+  const ccwAboveState = world.getBlockState(ccwAbove)
+  const cwState = world.getBlockState(cwPos)
+  const cwAboveState = world.getBlockState(cwAbove)
+  const solid = (p: BlockPos): number => isSolidRender(world, p) ? 1 : 0
+  const delta = -solid(ccwPos) - solid(ccwAbove) + solid(cwPos) + solid(cwAbove)
+  const ccwDoor = isDoorName(ccwState.getBlock().name) && ccwState.getValue('half') === 'lower'
+  const cwDoor = isDoorName(cwState.getBlock().name) && cwState.getValue('half') === 'lower'
+  if ((ccwDoor && !cwDoor) || delta > 0) {
+    return 'right'
+  }
+  if ((cwDoor && !ccwDoor) || delta < 0) {
+    return 'left'
+  }
+  const stepX = facing.getStepX()
+  const stepZ = facing.getStepZ()
+  const click = context.getClickLocation()
+  const dx = click.x - pos.x
+  const dz = click.z - pos.z
+  return ((stepX < 0 && dz < 0.5) || (stepX > 0 && dz > 0.5) ||
+    (stepZ < 0 && dx > 0.5) || (stepZ > 0 && dx < 0.5)) ? 'right' : 'left'
+}
+
+function doorState (name: string, context: BlockPlaceContext): BlockState | null {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  if (pos.y >= world.getMaxY() ||
+    !blockCanBeReplacedWithContext(world.getBlockState(pos.above()), context)) {
+    return null
+  }
+  const powered = hasNeighborSignal(world, pos) || hasNeighborSignal(world, pos.above())
+  return withProps(name, {
+    facing: context.getHorizontalDirection().name,
+    half: 'lower',
+    hinge: doorHinge(context),
+    open: powered,
+    powered
+  })
+}
+
+function bedState (name: string, context: BlockPlaceContext): BlockState | null {
+  const world = context.getLevel()
+  const facing = context.getHorizontalDirection()
+  const pos = context.getClickedPos()
+  const headPos = pos.relative(facing)
+  const head = world.getBlockState(headPos)
+  if (!blockCanBeReplacedWithContext(head, context)) return null
+  const border = world.getWorldBorder?.()
+  if (border !== undefined) {
+    const within = (v: number, min: number, max: number): boolean => v + 1 > min && v < max
+    if (!within(headPos.x, border.getMinX(), border.getMaxX()) ||
+      !within(headPos.z, border.getMinZ(), border.getMaxZ())) {
+      return null
+    }
+  }
+  return withProps(name, { facing: facing.name })
+}
+
+function faceAttachedCanSurvive (state: BlockState, world: WorldLike, pos: BlockPos): boolean {
+  const face = String(state.getValue('face'))
+  const facing = Direction.byName(String(state.getValue('facing')))
+  if (facing === null) return false
+  const supportDir = face === 'ceiling'
+    ? Direction.DOWN
+    : face === 'floor'
+      ? Direction.UP
+      : facing.getOpposite()
+  return canAttachTo(world, pos, supportDir)
+}
+
+function faceAttachedState (name: string, context: BlockPlaceContext): BlockState | null {
+  for (const direction of context.getNearestLookingDirections()) {
+    let state: BlockState
+    if (direction.getAxis().isVertical()) {
+      state = withProps(name, {
+        face: direction === Direction.UP ? 'ceiling' : 'floor',
+        facing: context.getHorizontalDirection().name
+      })
+    } else {
+      state = withProps(name, {
+        face: 'wall',
+        facing: direction.getOpposite().name
+      })
+    }
+    if (faceAttachedCanSurvive(state, context.getLevel(), context.getClickedPos())) {
+      return state
+    }
+  }
+  return null
+}
+
+function wallAttachmentState (
+  name: string,
+  context: BlockPlaceContext,
+  prop: 'facing' | 'rotation' = 'facing'
+): BlockState | null {
+  for (const direction of context.getNearestLookingDirections()) {
+    if (!direction.getAxis().isHorizontal()) continue
+    const state = withProps(name, { [prop]: direction.getOpposite().name })
+    if (wallAttachmentCanSurvive(state, context.getLevel(), context.getClickedPos())) {
+      return state
+    }
+  }
+  return null
+}
+
+function wallAttachmentCanSurvive (state: BlockState, world: WorldLike, pos: BlockPos): boolean {
+  const facing = Direction.byName(String(state.getValue('facing')))
+  if (facing === null) return false
+  return canAttachTo(world, pos, facing.getOpposite())
+}
+
+function ladderState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState | null {
+  const world = context.getLevel()
+  const clickedFace = context.getClickedFace()
+  if (!context.replacingClickedOnBlock()) {
+    const neighbor = world.getBlockState(context.getClickedPos().relative(clickedFace.getOpposite()))
+    if (neighbor.getBlock().name === name && neighbor.getValue('facing') === clickedFace.name) {
+      return null
+    }
+  }
+  const pos = context.getClickedPos()
+  for (const direction of context.getNearestLookingDirections()) {
+    if (!direction.getAxis().isHorizontal()) continue
+    const state = withProps(name, { facing: direction.getOpposite().name, waterlogged: sourceWater })
+    if (canAttachTo(world, pos, direction)) {
+      return state
+    }
+  }
+  return null
+}
+
+function fenceConnectionState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const props: Record<string, string | boolean> = { waterlogged: sourceWater }
+  const connects = (dir: Direction, prop: string): boolean => {
+    const neighborPos = pos.relative(dir)
+    const neighbor = world.getBlockState(neighborPos)
+    const sturdy = isFaceSturdy(neighbor, dir.getOpposite(), 'full')
+    const blockName = neighbor.getBlock().name
+    const sameFence = isWoodenFenceName(name) === isWoodenFenceName(blockName) && isFenceName(blockName)
+    const gateConnect = isFenceGateName(blockName) &&
+      connectsToDirection(neighbor, dir.getOpposite())
+    props[prop] = sturdy || sameFence || gateConnect
+    return props[prop] as boolean
+  }
+  connects(Direction.NORTH, 'north')
+  connects(Direction.EAST, 'east')
+  connects(Direction.SOUTH, 'south')
+  connects(Direction.WEST, 'west')
+  return withProps(name, props)
+}
+
+function fenceGateState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const facing = context.getHorizontalDirection()
+  const powered = hasNeighborSignal(world, pos)
+  const inWall = facing.getAxis() === Direction.Axis.Z
+    ? isWallBlockName(world.getBlockState(pos.east()).getBlock().name) ||
+      isWallBlockName(world.getBlockState(pos.west()).getBlock().name)
+    : isWallBlockName(world.getBlockState(pos.north()).getBlock().name) ||
+      isWallBlockName(world.getBlockState(pos.south()).getBlock().name)
+  return withProps(name, {
+    facing: facing.name,
+    open: powered,
+    powered,
+    in_wall: inWall
+  })
+}
+
+function connectsToDirection (gateState: BlockState, direction: Direction): boolean {
+  const facing = Direction.byName(String(gateState.getValue('facing')))
+  return facing !== null && facing.getAxis() === direction.getClockWise().getAxis()
+}
+
+function paneConnectionState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const props: Record<string, boolean | string> = { waterlogged: sourceWater }
+  const connects = (dir: Direction, prop: string): boolean => {
+    const neighborPos = pos.relative(dir)
+    const neighbor = world.getBlockState(neighborPos)
+    const sturdy = isFaceSturdy(neighbor, dir.getOpposite(), 'full')
+    const neighborName = neighbor.getBlock().name
+    const result = sturdy || paneNameMatches(name, neighborName) ||
+      isWallBlockName(neighborName)
+    props[prop] = result
+    return result
+  }
+  connects(Direction.NORTH, 'north')
+  connects(Direction.EAST, 'east')
+  connects(Direction.SOUTH, 'south')
+  connects(Direction.WEST, 'west')
+  return withProps(name, props)
+}
+
+function paneNameMatches (a: string, b: string): boolean {
+  if (a === 'iron_bars') return b === 'iron_bars'
+  if (b === 'iron_bars') return false
+  if (!isPaneName(b)) return false
+  return a === b
+}
+
+function wallConnectionState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const connect = (dir: Direction): boolean => {
+    const neighborPos = pos.relative(dir)
+    const neighbor = world.getBlockState(neighborPos)
+    const sturdy = isFaceSturdy(neighbor, dir.getOpposite(), 'full')
+    const neighborName = neighbor.getBlock().name
+    const gateConnect = isFenceGateName(neighborName) && connectsToDirection(neighbor, dir.getOpposite())
+    return sturdy || isPaneName(neighborName) || gateConnect ||
+      isWallBlockName(neighborName)
+  }
+  const north = connect(Direction.NORTH)
+  const east = connect(Direction.EAST)
+  const south = connect(Direction.SOUTH)
+  const west = connect(Direction.WEST)
+  // Walls compute post shape (none/low/tall) from neighbours. Emit "low" for connected sides;
+  // full wall-height propagation requires neighbour updates we do not run client-side.
+  return withProps(name, {
+    up: true,
+    north: north ? 'low' : 'none',
+    east: east ? 'low' : 'none',
+    south: south ? 'low' : 'none',
+    west: west ? 'low' : 'none',
+    waterlogged: sourceWater
+  })
+}
+
+function multifaceState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState | null {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const existing = world.getBlockState(pos)
+  const isExisting = existing.getBlock().name === name
+  if (isExisting) {
+    // MultifaceBlock only adds a face when the clicked block is itself a multiface block.
+    for (const direction of context.getNearestLookingDirections()) {
+      const prop = direction.name
+      if (!existing.hasProperty(prop) || existing.getValue(prop) === true) continue
+      if (canAttachTo(world, pos, direction)) {
+        return withProps(name, {
+          ...existing.getProperties(),
+          [prop]: true,
+          ...(existing.hasProperty('waterlogged') ? { waterlogged: sourceWater || existing.getValue('waterlogged') === true } : {})
+        })
+      }
+    }
+    return null
+  }
+  for (const direction of context.getNearestLookingDirections()) {
+    const prop = direction.name
+    if (!defaultStateOf(name).hasProperty(prop)) continue
+    if (!canAttachTo(world, pos, direction)) continue
+    return withProps(name, {
+      [prop]: true,
+      ...(defaultStateOf(name).hasProperty('waterlogged') ? { waterlogged: sourceWater } : {})
+    })
+  }
+  return null
+}
+
+function vineState (name: string, context: BlockPlaceContext): BlockState | null {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const existing = world.getBlockState(pos)
+  const isExisting = existing.getBlock().name === name
+  for (const direction of context.getNearestLookingDirections()) {
+    if (direction === Direction.DOWN) continue
+    const prop = direction.name
+    if (!defaultStateOf(name).hasProperty(prop)) continue
+    const already = isExisting && existing.getValue(prop) === true
+    if (already) continue
+    if (direction === Direction.UP) {
+      // vines can attach to the block above without face sturdy (supports below leaf-like)
+      const abovePos = pos.relative(direction)
+      const above = world.getBlockState(abovePos)
+      if (!above.isAir()) {
+        return withProps(name, {
+          ...(isExisting ? existing.getProperties() : {}),
+          [prop]: true
+        })
+      }
+      continue
+    }
+    if (canAttachTo(world, pos, direction)) {
+      return withProps(name, {
+        ...(isExisting ? existing.getProperties() : {}),
+        [prop]: true
+      })
+    }
+  }
+  return isExisting ? existing : null
+}
+
+function chestState (
+  name: string,
+  context: BlockPlaceContext,
+  sourceWater: boolean
+): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  let facing = context.getHorizontalDirection().getOpposite()
+  let type: 'single' | 'left' | 'right' = 'single'
+  const secondary = context.isSecondaryUseActive()
+  const clickedFace = context.getClickedFace()
+  const getNeighborFacing = (dir: Direction): Direction | null => {
+    const neighbor = world.getBlockState(pos.relative(dir))
+    if (neighbor.getBlock().name !== name || !neighbor.hasProperty('type')) return null
+    if (neighbor.getValue('type') !== 'single') return null
+    const neighborFacing = Direction.byName(String(neighbor.getValue('facing')))
+    return neighborFacing
+  }
+  if (clickedFace.getAxis().isHorizontal() && secondary) {
+    const neighbor = getNeighborFacing(clickedFace.getOpposite())
+    if (neighbor !== null && neighbor.getAxis() !== clickedFace.getAxis()) {
+      facing = neighbor
+      type = facing.getCounterClockWise() === clickedFace.getOpposite() ? 'right' : 'left'
+    }
+  }
+  if (type === 'single' && !secondary) {
+    if (facing === getNeighborFacing(facing.getClockWise())) {
+      type = 'left'
+    } else if (facing === getNeighborFacing(facing.getCounterClockWise())) {
+      type = 'right'
+    }
+  }
+  return withProps(name, {
+    facing: facing.name,
+    type,
+    waterlogged: sourceWater
+  })
+}
+
+function bellState (name: string, context: BlockPlaceContext): BlockState | null {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const clickedFace = context.getClickedFace()
+  const axis = clickedFace.getAxis()
+  if (axis === Direction.Axis.Y) {
+    const state = withProps(name, {
+      attachment: clickedFace === Direction.DOWN ? 'ceiling' : 'floor',
+      facing: context.getHorizontalDirection().name
+    })
+    if (bellCanSurvive(state, world, pos)) return state
+    return null
+  }
+  const doubleWall = axis === Direction.Axis.X
+    ? isFaceSturdyAt(world, pos.north(), Direction.SOUTH, 'full') &&
+      isFaceSturdyAt(world, pos.south(), Direction.NORTH, 'full')
+    : isFaceSturdyAt(world, pos.west(), Direction.EAST, 'full') &&
+      isFaceSturdyAt(world, pos.east(), Direction.WEST, 'full')
+  let state = withProps(name, {
+    attachment: doubleWall ? 'double_wall' : 'single_wall',
+    facing: clickedFace.getOpposite().name
+  })
+  if (bellCanSurvive(state, world, pos)) return state
+  const supportBelow = isFaceSturdyAt(world, pos.below(), Direction.UP, 'full')
+  state = withProps(name, {
+    ...state.getProperties(),
+    attachment: supportBelow ? 'floor' : 'ceiling'
+  })
+  if (bellCanSurvive(state, world, pos)) return state
+  return null
+}
+
+function bellCanSurvive (state: BlockState, world: WorldLike, pos: BlockPos): boolean {
+  const attachment = String(state.getValue('attachment'))
+  if (attachment === 'floor') return canSupportCenter(world, pos.below(), Direction.UP)
+  if (attachment === 'ceiling') return canSupportCenter(world, pos.above(), Direction.DOWN)
+  const facing = Direction.byName(String(state.getValue('facing')))
+  if (facing === null) return false
+  return canAttachTo(world, pos, facing.getOpposite())
+}
+
+function railState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const facing = context.getHorizontalDirection()
+  const eastWest = facing === Direction.EAST || facing === Direction.WEST
+  return withProps(name, {
+    shape: eastWest ? 'east_west' : 'north_south',
+    waterlogged: sourceWater
+  })
+}
+
+function leafState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  void context
+  return withProps(name, { distance: 1, waterlogged: sourceWater })
+}
+
+function scaffoldingDistance (world: WorldLike, pos: BlockPos): number {
+  const below = world.getBlockState(pos.below())
+  let distance = 7
+  if (below.getBlock().name === 'scaffolding') {
+    distance = Number(below.getValue('distance') ?? 7)
+  } else if (isFaceSturdy(below, Direction.UP, 'full')) {
+    return 0
+  }
+  const base = pos.below()
+  for (const dir of [Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST]) {
+    const neighbor = world.getBlockState(base.relative(dir))
+    if (neighbor.getBlock().name === 'scaffolding') {
+      distance = Math.min(distance, Number(neighbor.getValue('distance') ?? 7) + 1)
+      if (distance === 1) break
+    }
+  }
+  return distance
+}
+
+function scaffoldingState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const distance = scaffoldingDistance(world, pos)
+  const below = world.getBlockState(pos.below())
+  return withProps(name, {
+    distance,
+    bottom: distance > 0 && below.getBlock().name !== 'scaffolding',
+    waterlogged: sourceWater
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/**
+ * Mirrors BlockItem#getStateForPlacement (the block's Block#getStateForPlacement) for the
+ * 1.21.4 block families that override it. Returns null when placement is invalid at the
+ * context position (matching a null return from Block#getStateForPlacement).
+ */
+export function getStateForPlacement (block: BlockDef, context: BlockPlaceContext): BlockState | null {
+  const name = block.name
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const clickedFace = context.getClickedFace()
+  const defaultState = defaultStateOf(name)
+  const sourceWater = defaultState.hasProperty('waterlogged')
+    ? isWaterSourceFluid(world.getBlockState(pos))
+    : false
+  const present = new Set(Object.keys(defaultState.getProperties()))
+
+  if (isStairsName(name)) {
+    return stairsState(name, context, sourceWater)
+  }
+  if (isSlabName(name)) {
+    return slabState(name, context, sourceWater)
+  }
+  if (isTrapdoorName(name)) {
+    return trapdoorState(name, context, sourceWater)
+  }
+  if (isDoorName(name)) {
+    return doorState(name, context)
+  }
+  if (isFenceGateName(name)) {
+    return fenceGateState(name, context, sourceWater)
+  }
+  if (isFenceName(name)) {
+    return fenceConnectionState(name, context, sourceWater)
+  }
+  if (isWallBlockName(name)) {
+    return wallConnectionState(name, context, sourceWater)
+  }
+  if (isPaneName(name)) {
+    return paneConnectionState(name, context, sourceWater)
+  }
+  if (isWallHangingSignName(name)) {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isHorizontal()) continue
+      if (direction.getAxis() === clickedFace.getAxis()) continue
+      const state = withProps(name, {
+        facing: direction.getOpposite().name,
+        waterlogged: sourceWater
+      })
+      if (wallAttachmentCanSurvive(state, world, pos)) return state
+    }
+    return null
+  }
+  if (name.endsWith('_hanging_sign')) {
+    // CeilingHangingSignBlock
+    const abovePos = pos.above()
+    const above = world.getBlockState(abovePos)
+    const yaw = context.getRotation()
+    const playerDir = context.getHorizontalDirection()
+    const attached = !isFaceSturdy(above, Direction.DOWN, 'full') || context.isSecondaryUseActive()
+    const rotation = attached
+      ? signRotation(yaw + 180)
+      : directionToRotation(playerDir.getOpposite())
+    return withProps(name, { attached, rotation, waterlogged: sourceWater })
+  }
+  if (name.endsWith('_coral_wall_fan')) {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isHorizontal()) continue
+      const state = withProps(name, {
+        facing: direction.getOpposite().name,
+        ...(defaultState.hasProperty('waterlogged') ? { waterlogged: sourceWater } : {})
+      })
+      if (wallAttachmentCanSurvive(state, world, pos)) return state
+    }
+    return null
+  }
+  if (isWallSignName(name)) {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isHorizontal()) continue
+      const state = withProps(name, {
+        facing: direction.getOpposite().name,
+        waterlogged: sourceWater
+      })
+      if (wallAttachmentCanSurvive(state, world, pos)) return state
+    }
+    return null
+  }
+  if (name.endsWith('_sign')) {
+    return withProps(name, {
+      rotation: signRotation(context.getRotation()),
+      waterlogged: sourceWater
+    })
+  }
+  if (isWallBannerName(name)) {
+    return wallAttachmentState(name, context)
+  }
+  if (name.endsWith('_banner')) {
+    return withProps(name, { rotation: signRotation(context.getRotation()) })
+  }
+  if (isWallSkullName(name)) {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isHorizontal()) continue
+      const state = withProps(name, {
+        facing: direction.getOpposite().name,
+        powered: hasNeighborSignal(world, pos)
+      })
+      if (wallAttachmentCanSurvive(state, world, pos)) return state
+    }
+    return null
+  }
+  if (isSkullName(name)) {
+    return withProps(name, {
+      rotation: signRotation(context.getRotation()),
+      powered: hasNeighborSignal(world, pos)
+    })
+  }
+  if (isWallTorchName(name)) {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isHorizontal()) continue
+      const state = withProps(name, { facing: direction.getOpposite().name })
+      if (wallAttachmentCanSurvive(state, world, pos)) return state
+    }
+    return null
+  }
+  if (isTorchName(name)) {
+    return withProps(name, {})
+  }
+  if (name === 'ladder') {
+    return ladderState(name, context, sourceWater)
+  }
+  if (name === 'lever' || name.endsWith('_button') || name === 'grindstone') {
+    return faceAttachedState(name, context)
+  }
+  if (name === 'cocoa') {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isHorizontal()) continue
+      const state = withProps(name, { facing: direction.name })
+      if (JUNGLE_LOGS.has(world.getBlockState(pos.relative(direction)).getBlock().name)) {
+        return state
+      }
+    }
+    return null
+  }
+  if (isBedName(name)) {
+    return bedState(name, context)
+  }
+  if (name.endsWith('_glazed_terracotta')) {
+    return withProps(name, { facing: context.getHorizontalDirection().getOpposite().name })
+  }
+  if (name === 'anvil' || name === 'chipped_anvil' || name === 'damaged_anvil') {
+    return withProps(name, { facing: context.getHorizontalDirection().getOpposite().name })
+  }
+  if (name === 'end_portal_frame') {
+    return withProps(name, { facing: context.getHorizontalDirection().getOpposite().name, eye: false })
+  }
+  if (name === 'carved_pumpkin' || name === 'jack_o_lantern') {
+    return withProps(name, { facing: context.getHorizontalDirection().getOpposite().name })
+  }
+  if (name === 'command_block' || name === 'repeating_command_block' || name === 'chain_command_block') {
+    return withProps(name, { facing: context.getNearestLookingDirection().getOpposite().name })
+  }
+  if (name === 'barrel' || name === 'dispenser' || name === 'dropper') {
+    return withProps(name, { facing: context.getNearestLookingDirection().getOpposite().name })
+  }
+  if (name === 'observer') {
+    return withProps(name, {
+      facing: context.getNearestLookingDirection().getOpposite().getOpposite().name,
+      powered: hasNeighborSignal(world, pos)
+    })
+  }
+  if (name === 'piston' || name === 'sticky_piston') {
+    return withProps(name, {
+      facing: context.getNearestLookingDirection().getOpposite().name,
+      extended: false
+    })
+  }
+  if (name === 'hopper') {
+    const opposite = clickedFace.getOpposite()
+    const facing = opposite.getAxis().isVertical() ? Direction.DOWN : opposite
+    return withProps(name, { facing: facing.name, enabled: true })
+  }
+  if (name === 'chest' || name === 'trapped_chest') {
+    return chestState(name, context, sourceWater)
+  }
+  if (name === 'ender_chest') {
+    return withProps(name, {
+      facing: context.getHorizontalDirection().getOpposite().name,
+      waterlogged: sourceWater
+    })
+  }
+  if (name === 'furnace' || name === 'blast_furnace' || name === 'smoker' ||
+    name === 'beehive' || name === 'bee_nest' || name === 'loom' || name === 'stonecutter' ||
+    name === 'chiseled_bookshelf' || name === 'vault' || name === 'lectern') {
+    return withProps(name, { facing: context.getHorizontalDirection().getOpposite().name })
+  }
+  if (name === 'decorated_pot') {
+    return withProps(name, {
+      facing: context.getHorizontalDirection().name,
+      cracked: false,
+      waterlogged: sourceWater
+    })
+  }
+  if (name === 'campfire' || name === 'soul_campfire') {
+    const waterlogged = sourceWater
+    const below = world.getBlockState(pos.below())
+    const signalFire = below.getBlock().name === 'hay_block'
+    return withProps(name, {
+      facing: context.getHorizontalDirection().name,
+      signal_fire: signalFire,
+      lit: !waterlogged,
+      waterlogged
+    })
+  }
+  if (name === 'bell') {
+    return bellState(name, context)
+  }
+  if (name === 'shulker_box' || name.endsWith('_shulker_box')) {
+    return withProps(name, { facing: clickedFace.name })
+  }
+  if (name === 'chain') {
+    return withProps(name, { axis: clickedFace.getAxis().getName(), waterlogged: sourceWater })
+  }
+  if (present.has('axis') && !name.includes('creaking_heart')) {
+    return withProps(name, {
+      axis: clickedFace.getAxis().getName(),
+      ...(present.has('waterlogged') ? { waterlogged: sourceWater } : {})
+    })
+  }
+  if (name === 'creaking_heart') {
+    return withProps(name, { axis: clickedFace.getAxis().getName() })
+  }
+  if (name === 'jigsaw') {
+    const top = clickedFace.getAxis().isVertical()
+      ? context.getHorizontalDirection().getOpposite()
+      : Direction.UP
+    return withProps(name, { orientation: frontAndTop(clickedFace, top) })
+  }
+  if (name === 'crafter') {
+    const facing = context.getNearestLookingDirection().getOpposite()
+    let top: Direction
+    switch (facing) {
+      case Direction.DOWN:
+        top = context.getHorizontalDirection().getOpposite()
+        break
+      case Direction.UP:
+        top = context.getHorizontalDirection()
+        break
+      default:
+        top = Direction.UP
+    }
+    return withProps(name, {
+      orientation: frontAndTop(facing, top),
+      crafting: hasNeighborSignal(world, pos),
+      triggered: false
+    })
+  }
+  if (name === 'calibrated_sculk_sensor') {
+    return withProps(name, {
+      facing: context.getHorizontalDirection().name,
+      waterlogged: sourceWater
+    })
+  }
+  if (name === 'sculk_sensor') {
+    return withProps(name, { waterlogged: sourceWater })
+  }
+  if (name === 'sculk_shrieker') {
+    return withProps(name, { waterlogged: sourceWater })
+  }
+  if (name === 'end_rod') {
+    const neighbor = world.getBlockState(pos.relative(clickedFace.getOpposite()))
+    const opposite = neighbor.getBlock().name === name && neighbor.getValue('facing') === clickedFace.name
+    return withProps(name, { facing: opposite ? clickedFace.getOpposite().name : clickedFace.name })
+  }
+  if (name === 'lightning_rod') {
+    return withProps(name, { facing: clickedFace.name, waterlogged: sourceWater })
+  }
+  if (name === 'heavy_core') {
+    return withProps(name, { waterlogged: isWaterSourceFluid(world.getBlockState(pos)) })
+  }
+  if (name === 'lantern' || name === 'soul_lantern') {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isVertical()) continue
+      const hanging = direction === Direction.UP
+      const state = withProps(name, { hanging, waterlogged: sourceWater })
+      if (lanternCanSurvive(state, world, pos)) return state
+    }
+    return null
+  }
+  if (name === 'amethyst_cluster' || name.endsWith('_amethyst_bud')) {
+    return withProps(name, {
+      facing: clickedFace.name,
+      waterlogged: sourceWater
+    })
+  }
+  if (name === 'hanging_roots') {
+    const above = world.getBlockState(pos.above())
+    if (!isFaceSturdy(above, Direction.DOWN, 'full')) return null
+    return withProps(name, { waterlogged: sourceWater })
+  }
+  if (name === 'sea_pickle') {
+    const existing = world.getBlockState(pos)
+    if (existing.getBlock().name === name) {
+      return withProps(name, {
+        ...existing.getProperties(),
+        pickles: Math.min(4, Number(existing.getValue('pickles') ?? 1) + 1)
+      })
+    }
+    return withProps(name, { pickles: 1, waterlogged: sourceWater })
+  }
+  if (name === 'turtle_egg') {
+    const existing = world.getBlockState(pos)
+    if (existing.getBlock().name === name) {
+      return withProps(name, {
+        ...existing.getProperties(),
+        eggs: Math.min(4, Number(existing.getValue('eggs') ?? 1) + 1)
+      })
+    }
+    return withProps(name, { eggs: 1 })
+  }
+  if (name === 'pink_petals') {
+    const existing = world.getBlockState(pos)
+    if (existing.getBlock().name === name) {
+      return withProps(name, {
+        ...existing.getProperties(),
+        flower_amount: Math.min(4, Number(existing.getValue('flower_amount') ?? 1) + 1)
+      })
+    }
+    return withProps(name, { facing: context.getHorizontalDirection().getOpposite().name, flower_amount: 1 })
+  }
+  if (name === 'snow') {
+    const existing = world.getBlockState(pos)
+    if (existing.getBlock().name === name) {
+      return withProps(name, {
+        ...existing.getProperties(),
+        layers: Math.min(8, Number(existing.getValue('layers') ?? 1) + 1)
+      })
+    }
+    return withProps(name, { layers: 1 })
+  }
+  if (name === 'vine') {
+    return vineState(name, context)
+  }
+  if (name === 'glow_lichen' || name === 'sculk_vein') {
+    return multifaceState(name, context, sourceWater)
+  }
+  if (name === 'tripwire') {
+    return withProps(name, {
+      north: tripwireConnects(world, pos, Direction.NORTH),
+      east: tripwireConnects(world, pos, Direction.EAST),
+      south: tripwireConnects(world, pos, Direction.SOUTH),
+      west: tripwireConnects(world, pos, Direction.WEST)
+    })
+  }
+  if (name === 'tripwire_hook') {
+    for (const direction of context.getNearestLookingDirections()) {
+      if (!direction.getAxis().isHorizontal()) continue
+      const state = withProps(name, {
+        facing: direction.getOpposite().name,
+        attached: false,
+        powered: false
+      })
+      if (wallAttachmentCanSurvive(state, world, pos)) return state
+    }
+    return null
+  }
+  if (name === 'rail' || name === 'powered_rail' || name === 'detector_rail' || name === 'activator_rail') {
+    return railState(name, context, sourceWater)
+  }
+  if (name === 'repeater' || name === 'comparator') {
+    const facing = context.getHorizontalDirection().getOpposite().name
+    if (name === 'repeater') {
+      return withProps(name, {
+        facing,
+        delay: 1,
+        locked: false,
+        powered: hasNeighborSignal(world, pos)
+      })
+    }
+    return withProps(name, { facing, mode: 'compare', powered: hasNeighborSignal(world, pos) })
+  }
+  if (name === 'redstone_wire') {
+    return withProps(name, {
+      north: 'none',
+      east: 'none',
+      south: 'none',
+      west: 'none',
+      power: 0
+    })
+  }
+  if (name === 'redstone_lamp') {
+    return withProps(name, { lit: hasNeighborSignal(world, pos) })
+  }
+  if (name === 'redstone_torch' || name === 'redstone_wall_torch') {
+    return defaultState
+  }
+  if (name === 'candle' || name.endsWith('_candle')) {
+    const existing = world.getBlockState(pos)
+    if (existing.getBlock().name === name) {
+      return withProps(name, {
+        ...existing.getProperties(),
+        candles: Math.min(4, Number(existing.getValue('candles') ?? 1) + 1)
+      })
+    }
+    return withProps(name, { candles: 1, lit: false, waterlogged: sourceWater })
+  }
+  if (name === 'scaffolding') {
+    return scaffoldingState(name, context, sourceWater)
+  }
+  if (name === 'pointed_dripstone') {
+    const lookVertical = context.getNearestLookingVerticalDirection()
+    const verticalDir = lookVertical.getOpposite()
+    const dirName = verticalDir === Direction.UP ? 'up' : 'down'
+    const supportAbove = isFaceSturdy(world.getBlockState(pos.above()), Direction.DOWN, 'full')
+    const supportBelow = isFaceSturdy(world.getBlockState(pos.below()), Direction.UP, 'full')
+    if (!supportAbove && !supportBelow) return null
+    return withProps(name, {
+      vertical_direction: dirName,
+      thickness: supportAbove && !supportBelow ? 'base' : 'tip',
+      waterlogged: sourceWater
+    })
+  }
+  if (name === 'mangrove_propagule') {
+    const hanging = context.isSecondaryUseActive() || !isFaceSturdy(world.getBlockState(pos.below()), Direction.UP, 'full')
+    if (hanging && !isFaceSturdy(world.getBlockState(pos.above()), Direction.DOWN, 'full')) return null
+    return withProps(name, { hanging, stage: 0, waterlogged: sourceWater })
+  }
+  if (name === 'big_dripleaf') {
+    const above = world.getBlockState(pos.above())
+    const aboveIsBig = above.getBlock().name === 'big_dripleaf' || above.getBlock().name === 'big_dripleaf_stem'
+    const facing = aboveIsBig && above.hasProperty('facing')
+      ? String(above.getValue('facing'))
+      : context.getHorizontalDirection().getOpposite().name
+    return withProps(name, { facing, waterlogged: sourceWater })
+  }
+  if (name === 'small_dripleaf') {
+    return withProps(name, { half: 'lower', facing: context.getHorizontalDirection().getOpposite().name, waterlogged: sourceWater })
+  }
+  if (name === 'bamboo') {
+    if (!world.getBlockState(pos).getFluidState().isEmpty()) return null
+    const below = world.getBlockState(pos.below())
+    if (!BAMBOO_PLANTABLE_ON.has(below.getBlock().name)) return null
+    if (below.getBlock().name === 'bamboo_sapling') {
+      return withProps(name, { age: '0' })
+    }
+    if (below.getBlock().name === 'bamboo') {
+      const age = Number(below.getValue('age') ?? 0) > 0 ? '1' : '0'
+      return withProps(name, { age })
+    }
+    const below2 = world.getBlockState(pos.below(2))
+    if (below2.getBlock().name === 'bamboo') {
+      return withProps(name, { age: String(below2.getValue('age') ?? '0') })
+    }
+    return BlockState.fromName('bamboo_sapling')
+  }
+  if (name === 'kelp') {
+    const stateAtPos = world.getBlockState(pos)
+    if (!(stateAtPos.getFluidState().isWater() && isFluidSource(stateAtPos))) {
+      return null
+    }
+    return defaultState
+  }
+  if (name === 'grass_block' || name === 'podzol' || name === 'mycelium') {
+    const aboveName = world.getBlockState(pos.above()).getBlock().name
+    return withProps(name, {
+      snowy: aboveName === 'snow' || aboveName === 'snow_block' || aboveName === 'powder_snow'
+    })
+  }
+  if (name.endsWith('_concrete_powder')) {
+    const stateAtPos = world.getBlockState(pos)
+    let touchesWater = stateAtPos.getFluidState().isWater()
+    if (!touchesWater) {
+      for (const dir of Direction.values()) {
+        const neighbor = world.getBlockState(pos.relative(dir))
+        if (dir === Direction.DOWN) {
+          if (!isFaceSturdy(neighbor, Direction.UP, 'full')) {
+            if (neighbor.getFluidState().isWater()) { touchesWater = true; break }
+          }
+          continue
+        }
+        if (neighbor.getFluidState().isWater()) {
+          touchesWater = true
+          break
+        }
+      }
+    }
+    if (touchesWater) {
+      return BlockState.fromName(name.replace(/_concrete_powder$/, '_concrete'))
+    }
+    return defaultState
+  }
+  if (name === 'leaves' || isLeavesName(name)) {
+    return leafState(name, context, sourceWater)
+  }
+  if (name === 'note_block') {
+    return defaultState
+  }
+  // Blocks with a 4-way facing property but no special override above.
+  if (present.has('facing') && !hasSixWayFacing(name)) {
+    if (name === 'ladder') {
+      return ladderState(name, context, sourceWater)
+    }
+    if (name === 'lightning_rod' || name === 'end_rod') {
+      return defaultState
+    }
+    if (name === 'campfire' || name === 'soul_campfire') {
+      return defaultState
+    }
+    // Directional blocks whose getStateForPlacement is inherited from HorizontalDirectionalBlock
+    // are not placeable as items without their own override; default to opposite player facing
+    // only where the vanilla class does so via the explicit list above.
+  }
+  if (present.has('waterlogged')) {
+    return withProps(name, { waterlogged: sourceWater })
+  }
+  return defaultState
+}
+
+function tripwireConnects (world: WorldLike, pos: BlockPos, dir: Direction): boolean {
+  const neighbor = world.getBlockState(pos.relative(dir))
+  const name = neighbor.getBlock().name
+  if (name === 'tripwire_hook') {
+    const facing = Direction.byName(String(neighbor.getValue('facing')))
+    return facing !== null && facing === dir.getOpposite()
+  }
+  return name === 'tripwire'
+}
+
+function hasSixWayFacing (name: string): boolean {
+  return name === 'dispenser' || name === 'dropper' || name === 'observer' ||
+    name === 'piston' || name === 'sticky_piston' || name === 'barrel' ||
+    name === 'command_block' || name === 'repeating_command_block' ||
+    name === 'chain_command_block' || name === 'end_rod' || name === 'lightning_rod' ||
+    name === 'jigsaw' || name === 'crafter' || name === 'hopper'
+}
+
+function frontAndTop (front: Direction, top: Direction): string {
+  if (front.getAxis().isVertical()) {
+    switch (front) {
+      case Direction.DOWN:
+        return `down_${top.name}`
+      case Direction.UP:
+        return `up_${top.name}`
+      default:
+        break
+    }
+  }
+  return `${front.name}_${top.name}`
+}
+
+function lanternCanSurvive (state: BlockState, world: WorldLike, pos: BlockPos): boolean {
+  const hanging = state.getValue('hanging') === true
+  if (hanging) {
+    return canSupportCenter(world, pos.above(), Direction.DOWN)
+  }
+  return canSupportCenter(world, pos.below(), Direction.UP)
+}
+
+/**
+ * Mirrors BlockState#canSurvive for the 1.21.4 blocks that override it; default true.
+ */
+export function canSurvive (state: BlockState, world: WorldLike, pos: BlockPos): boolean {
+  const name = state.getName()
+  const below = world.getBlockState(pos.below())
+  const above = world.getBlockState(pos.above())
+  const belowName = below.getBlock().name
+  const aboveName = above.getBlock().name
+
+  if (isCropName(name)) {
+    if (name === 'pitcher_crop') {
+      if (state.getValue('half') === 'upper') {
+        return belowName === 'pitcher_crop' && below.getValue('half') === 'lower'
+      }
+      return belowName === FARMLAND
+    }
+    return belowName === FARMLAND
+  }
+  if (name === 'small_dripleaf') {
+    if (state.getValue('half') === 'upper') return true
+    return SMALL_DRIPLEAF_PLACEABLE.has(belowName) ||
+      (isWaterSourceFluid(world.getBlockState(pos)) && (isDirtTaggable(belowName) || belowName === FARMLAND))
+  }
+  if (name === 'big_dripleaf') {
+    return belowName === 'big_dripleaf' || belowName === 'big_dripleaf_stem' ||
+      isBigDripleafPlaceableOn(belowName)
+  }
+  if (name === 'big_dripleaf_stem') {
+    const belowOk = belowName === 'big_dripleaf_stem' || isBigDripleafPlaceableOn(belowName)
+    const aboveOk = aboveName === 'big_dripleaf_stem' || aboveName === 'big_dripleaf'
+    return belowOk && aboveOk
+  }
+  if (name === 'azalea' || name === 'flowering_azalea') {
+    return isAzaleaPlaceableOn(belowName)
+  }
+  if (name === 'mangrove_propagule') {
+    if (state.getValue('hanging') === true) {
+      return isFaceSturdy(above, Direction.DOWN, 'full')
+    }
+    return belowName === 'mangrove_propagule' || isDirtTaggable(belowName) || belowName === FARMLAND
+  }
+  if (name === 'bamboo' || name === 'bamboo_sapling') {
+    return BAMBOO_PLANTABLE_ON.has(belowName)
+  }
+  if (name === 'cactus') {
+    for (const dir of [Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST]) {
+      const neighbor = world.getBlockState(pos.relative(dir))
+      if (!neighbor.isAir() && !neighbor.getFluidState().isLava()) return false
+    }
+    return (belowName === 'cactus' || isSandTaggable(belowName)) && !isCollisionShapeFullBlock(above)
+  }
+  if (name === 'sugar_cane') {
+    if (belowName === 'sugar_cane') return true
+    if (!isDirtTaggable(belowName) && !isSandTaggable(belowName)) return false
+    const base = pos.below()
+    for (const dir of [Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST]) {
+      const neighbor = world.getBlockState(base.relative(dir))
+      if (isWaterSourceFluid(neighbor) || neighbor.getBlock().name === 'frosted_ice') return true
+    }
+    return false
+  }
+  if (name === 'cocoa') {
+    const facing = Direction.byName(String(state.getValue('facing')))
+    return facing !== null && JUNGLE_LOGS.has(world.getBlockState(pos.relative(facing)).getBlock().name)
+  }
+  if (name === 'chorus_plant' || name === 'chorus_flower') {
+    if (belowName === 'chorus_plant' || belowName === 'chorus_flower' || belowName === 'end_stone') return true
+    for (const dir of [Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST, Direction.UP]) {
+      const n = world.getBlockState(pos.relative(dir)).getBlock().name
+      if (n === 'chorus_plant' || n === 'chorus_flower') return true
+    }
+    return false
+  }
+  if (isWallHangingSignName(name)) {
+    if (state.getValue('facing') === undefined) return true
+    return wallAttachmentCanSurvive(state, world, pos)
+  }
+  if (name.endsWith('_hanging_sign')) {
+    return isFaceSturdy(above, Direction.DOWN, 'center')
+  }
+  if (isWallSignName(name)) return wallAttachmentCanSurvive(state, world, pos)
+  if (name.endsWith('_sign')) return isSolidRender(world, pos.below())
+  if (isWallBannerName(name)) return wallAttachmentCanSurvive(state, world, pos)
+  if (name.endsWith('_banner')) return isSolidRender(world, pos.below())
+  if (isWallSkullName(name)) return wallAttachmentCanSurvive(state, world, pos)
+  if (isSkullName(name)) return isSolidRender(world, pos.below())
+  if (isWallTorchName(name)) return wallAttachmentCanSurvive(state, world, pos)
+  if (name === 'torch' || name === 'redstone_torch' || name === 'soul_torch') {
+    return canSupportCenter(world, pos.below(), Direction.UP)
+  }
+  if (name === 'ladder') {
+    const facing = Direction.byName(String(state.getValue('facing')))
+    return facing !== null && canAttachTo(world, pos, facing.getOpposite())
+  }
+  if (name === 'lever' || name.endsWith('_button') || name === 'grindstone') {
+    return faceAttachedCanSurvive(state, world, pos)
+  }
+  if (name === 'lantern' || name === 'soul_lantern') return lanternCanSurvive(state, world, pos)
+  if (name === 'bell') return bellCanSurvive(state, world, pos)
+  if (name === 'repeater' || name === 'comparator' || name === 'redstone_wire') {
+    return isSolidRender(world, pos.below())
+  }
+  if (name === 'rail' || name === 'powered_rail' || name === 'detector_rail' || name === 'activator_rail') {
+    return isSolidRender(world, pos.below())
+  }
+  if (name.endsWith('_pressure_plate')) {
+    return isSolidRender(world, pos.below()) || isFaceSturdy(below, Direction.UP, 'center')
+  }
+  if (name === 'tripwire_hook') return wallAttachmentCanSurvive(state, world, pos)
+  if (name === 'tripwire') return true
+  if (name === 'candle' || name.endsWith('_candle')) {
+    return canSupportCenter(world, pos.below(), Direction.UP)
+  }
+  if (name.endsWith('_candle_cake')) return belowName.endsWith('_cake')
+  if (name.endsWith('_cake')) return isSolidRender(world, pos.below())
+  if (name === 'pale_moss_carpet') {
+    if (state.getValue('bottom') === true) return isSolidRender(world, pos.below()) || belowName.includes('moss')
+    return belowName === name || belowName === 'moss_block' || belowName === 'pale_moss_block'
+  }
+  if (name === 'moss_carpet') return isSolidRender(world, pos.below())
+  if (name === 'carpet' || name.endsWith('_carpet')) return !below.isAir()
+  if (name === 'glow_lichen' || name === 'sculk_vein') {
+    for (const dir of Direction.values()) {
+      if (!state.hasProperty(dir.name) || state.getValue(dir.name) !== true) continue
+      if (canAttachTo(world, pos, dir)) return true
+    }
+    return false
+  }
+  if (name === 'vine') {
+    for (const dir of Direction.values()) {
+      if (dir === Direction.DOWN) continue
+      if (!state.hasProperty(dir.name) || state.getValue(dir.name) !== true) continue
+      if (dir === Direction.UP) {
+        if (!above.isAir()) return true
+        continue
+      }
+      if (canAttachTo(world, pos, dir)) return true
+    }
+    return false
+  }
+  if (name === 'snow') {
+    if (belowName.endsWith('_ice') || belowName === 'packed_ice' || belowName === 'barrier') return false
+    return isFaceSturdy(below, Direction.UP, 'full') ||
+      (belowName === name && Number(below.getValue('layers') ?? 0) === 8)
+  }
+  if (name === 'sea_pickle') {
+    if (state.getValue('waterlogged') !== true) return false
+    return isCollisionShapeFullBlock(below) || belowName === 'sea_pickle' || !below.getFluidState().isEmpty()
+  }
+  if (name === 'turtle_egg' || name === 'pink_petals') return isSolidRender(world, pos.below())
+  if (name === 'hanging_roots' || name === 'pale_hanging_moss' || name === 'spore_blossom') {
+    return isFaceSturdy(above, Direction.DOWN, 'full')
+  }
+  if (name === 'pointed_dripstone') {
+    const dirName = String(state.getValue('vertical_direction'))
+    const dir = dirName === 'up' ? Direction.UP : Direction.DOWN
+    const supportPos = pos.relative(dir)
+    const support = world.getBlockState(supportPos)
+    return isFaceSturdy(support, dir.getOpposite(), 'full') || support.getBlock().name === 'pointed_dripstone'
+  }
+  if (name === 'kelp') {
+    const baseNames = new Set(['kelp', 'kelp_plant', 'seagrass', 'seagrass', 'tall_seagrass', 'sand', 'red_sand', 'gravel', 'clay', ...DIRT_TAG])
+    return baseNames.has(belowName) && state.getValue('waterlogged') !== false
+  }
+  if (name === 'seagrass' || name === 'tall_seagrass') {
+    if (name === 'tall_seagrass' && state.getValue('half') === 'upper') {
+      return belowName === 'tall_seagrass' && below.getValue('half') === 'lower'
+    }
+    return isWaterSourceFluid(world.getBlockState(pos))
+  }
+  if (name.endsWith('_coral_wall_fan')) return wallAttachmentCanSurvive(state, world, pos)
+  if (name.endsWith('_coral') || name.endsWith('_coral_fan')) {
+    return isFaceSturdy(below, Direction.UP, 'full') || isWaterSourceFluid(world.getBlockState(pos))
+  }
+  if (name.endsWith('_door')) {
+    if (state.getValue('half') === 'lower') {
+      return isFaceSturdy(below, Direction.UP, 'full')
+    }
+    return belowName === name
+  }
+  if (name === 'dirt_path' || name === 'farmland') {
+    return above.isAir() || !isCollisionShapeFullBlock(above)
+  }
+  if (name === 'lily_pad') return isWaterSourceFluid(world.getBlockState(pos))
+  if (name === 'frogspawn') return isWaterSourceFluid(world.getBlockState(pos))
+  if (name === 'cave_vines' || name === 'cave_vines_plant') {
+    return isFaceSturdy(above, Direction.DOWN, 'full')
+  }
+  if (isBushBlockName(name)) {
+    return isDirtTaggable(belowName) || belowName === FARMLAND ||
+      (name === 'dead_bush' && isSandTaggable(belowName)) ||
+      (name === 'sweet_berry_bush' && (isDirtTaggable(belowName) || isSandTaggable(belowName) || belowName === FARMLAND))
+  }
+  return true
+}
+
+const BUSH_BLOCK_NAMES = new Set([
+  'short_grass', 'fern', 'dead_bush', 'dandelion', 'poppy', 'blue_orchid', 'allium',
+  'azure_bluet', 'red_tulip', 'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy',
+  'cornflower', 'lily_of_the_valley', 'wither_rose', 'torchflower', 'open_eyeblossom',
+  'closed_eyeblossom', 'sunflower', 'lilac', 'rose_bush', 'peony', 'tall_grass',
+  'large_fern', 'pitcher_plant', 'oak_sapling', 'spruce_sapling', 'birch_sapling',
+  'jungle_sapling', 'acacia_sapling', 'dark_oak_sapling', 'pale_oak_sapling',
+  'cherry_sapling', 'crimson_roots', 'warped_roots', 'nether_sprouts',
+  'crimson_fungus', 'warped_fungus', 'sweet_berry_bush', 'spore_blossom',
+  'cave_vines', 'cave_vines_plant', 'flowering_azalea_leaves', 'lily_of_the_valley'
+])
+
+function isBushBlockName (name: string): boolean {
+  return BUSH_BLOCK_NAMES.has(name)
+}

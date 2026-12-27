@@ -8,10 +8,15 @@
 // InventoryBehavior#requestSwapWithHotBar; until Task 17/18 consolidates this helper only
 // updates the selected slot (no windowClick packet).
 
+import { Vec3 } from 'vec3'
 import type { IBaritone } from '../../api/IBaritone'
 import type { Settings } from '../../api/Settings'
 import type { ItemLike, PlayerLike } from '../../api/utils/PlayerLike'
 import { BlockPos } from '../../api/utils/BlockPos'
+import { BlockStateInterface } from '../../utils/BlockStateInterface'
+import { Direction } from '../../api/utils/Direction'
+import { BlockHitResult } from '../../api/utils/HitResult'
+import { BlockPlaceContext, blockForBlockItem, getStateForPlacement } from '../../utils/BlockPlacement'
 import type { BlockState } from '../../utils/BlockState'
 
 function normalize (name: string): string {
@@ -105,15 +110,31 @@ export function selectThrowawayForLocation (
   z: number
 ): boolean {
   const settings = baritone.settings()
-  const player = baritone.getPlayerContext().player()
-  // Upstream asks BuilderProcess#placeAt first. BuilderProcess lands in Phase 3; when a
-  // host supplies one through an optional getBuilderProcess() hook, honor its block match.
+  const ctx = baritone.getPlayerContext()
+  const player = ctx.player()
   const optional = baritone as unknown as { getBuilderProcess?(): BuilderProcessLike | null }
   const builder = typeof optional.getBuilderProcess === 'function' ? optional.getBuilderProcess() : null
-  const maybe = builder?.placeAt(x, y, z, baritone.getPlayerContext().world().getBlockState(new BlockPos(x, y, z))) ?? null
+  const existing = baritone.bsi?.get0(x, y, z) ??
+    BlockStateInterface.get(ctx, new BlockPos(x, y, z))
+  const maybe = builder?.placeAt(x, y, z, existing) ?? null
+  const placementContext = (stack: ItemLike): BlockPlaceContext => {
+    const pos = player.position()
+    const hit = new BlockHitResult(new Vec3(pos.x, pos.y, pos.z), Direction.UP, ctx.playerFeet(), false)
+    return new BlockPlaceContext(ctx.world(), player, 'main_hand', stack, hit)
+  }
   if (maybe !== null) {
-    const target = normalize(maybe.getBlock().name)
-    if (throwaway(player, select, stack => !stack.isEmpty() && normalize(stack.name) === target, settings.allowInventory.value)) {
+    if (throwaway(player, select, stack => {
+      const block = blockForBlockItem(stack)
+      if (block === null) return false
+      const wouldBePlaced = getStateForPlacement(block, placementContext(stack))
+      return wouldBePlaced !== null && wouldBePlaced.stateId === maybe.stateId
+    }, settings.allowInventory.value)) {
+      return true
+    }
+    if (throwaway(player, select, stack => {
+      const block = blockForBlockItem(stack)
+      return block !== null && block.id === maybe.getBlock().id
+    }, settings.allowInventory.value)) {
       return true
     }
   }

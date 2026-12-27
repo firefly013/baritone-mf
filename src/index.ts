@@ -47,3 +47,20 @@ export type { Goal, GoalJSON } from './api/pathing/goals'
 export { Settings, Setting, Color, Vec3i } from './api/Settings'
 export type { SettingType, SettingOptions, SchematicRotation, SchematicMirror } from './api/Settings'
 export { SettingsUtil, SETTINGS_DEFAULT_NAME } from './api/utils/SettingsUtil'
+
+// Builder / schematic (Phase 3)
+export {
+  BuilderProcess,
+  BuilderCalculationContext,
+  Placement
+} from './process/BuilderProcess'
+export type { IBuilderProcess } from './api/process/IBuilderProcess'
+export { SelectionSchematic } from './api/schematic/SelectionSchematic'
+export type { ISchematic } from './api/schematic/ISchematic'
+export {
+  GoalAdjacent,
+  GoalPlace,
+  GoalBreak,
+  GoalBreakFromAbove,
+  JankyGoalComposite
+} from './api/pathing/goals'

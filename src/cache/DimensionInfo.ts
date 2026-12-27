@@ -48,6 +48,22 @@ export function isUltraWarm (dimension: DimensionInfo): boolean {
   return dimension.name === 'nether'
 }
 
+/**
+ * Vanilla 1.21.4 NoiseGeneratorSettings sea_level for the built-in dimensions
+ * (overworld 63, nether 32, end 63). Servers can customise this per world; the
+ * mineflayer adapter reports the actual value from the login/respawn SpawnInfo.
+ */
+export function dimensionSeaLevel (name: DimensionName): number {
+  switch (name) {
+    case 'overworld':
+      return 63
+    case 'nether':
+      return 32
+    case 'end':
+      return 63
+  }
+}
+
 /** DimensionType#effectsLocation() == BuiltinDimensionTypes.END_EFFECTS */
 export function hasEndEffects (dimension: DimensionInfo): boolean {
   return dimension.name === 'end'

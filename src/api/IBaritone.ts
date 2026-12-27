@@ -15,6 +15,7 @@ import type { IMineProcess } from './process/IMineProcess'
 import type { IFollowProcess } from './process/IFollowProcess'
 import type { IFarmProcess } from './process/IFarmProcess'
 import type { IExploreProcess } from './process/IExploreProcess'
+import type { IBuilderProcess } from './process/IBuilderProcess'
 import type { IEventBus } from './event/listener/IEventBus'
 import type { ICommandManager } from './command/ICommandManager'
 import type { BlockStateInterface } from '../utils/BlockStateInterface'
@@ -46,6 +47,7 @@ export interface IBaritone {
   getInventoryBehavior?(): {
     hasGenericThrowaway(): boolean
     throwaway(select: boolean, desired: (stack: ItemLike) => boolean): boolean
+    attemptToPutOnHotbar(inMainInvy: number, disallowedHotbar: (i: number) => boolean): boolean
   }
   /** The selection manager for this Baritone instance. */
   getSelectionManager(): ISelectionManager
@@ -57,4 +59,10 @@ export interface IBaritone {
   getExploreProcess(): IExploreProcess
   /** Concrete Baritone exposes this like upstream (InventoryBehavior's stationary-move hook). */
   getInventoryPauserProcess?(): { stationaryForInventoryMove(): boolean }
+  /**
+   * BuilderProcess (Phase 3B). Optional until T18/core Baritone wires the process; once wired
+   * there, the implementation should implement this method and the optional marker can be
+   * removed.
+   */
+  getBuilderProcess?(): IBuilderProcess
 }

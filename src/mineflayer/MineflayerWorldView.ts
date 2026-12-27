@@ -9,6 +9,7 @@ import type { WorldLike, ClipOptions } from '../api/utils/WorldLike'
 import type { HitResult } from '../api/utils/HitResult'
 import type { ChunkSnapshot } from '../utils/WorldView'
 import type { WorldBorderLike } from '../api/utils/WorldBorderLike'
+import { dimensionSeaLevel, parseDimensionName } from '../cache/DimensionInfo'
 
 const AIR = BlockState.fromStateId(0)
 
@@ -30,6 +31,8 @@ export class MineflayerWorldView implements WorldLike {
   private readonly bot: Bot
   private readonly source: MineflayerLoadedChunkSource
   private readonly options: MineflayerWorldViewOptions
+  /** Actual SpawnInfo sea level from the login/respawn packet (vanilla Level#getSeaLevel). */
+  private seaLevel: number | null = null
 
   constructor (bot: Bot, options: MineflayerWorldViewOptions = {}) {
     this.bot = bot
@@ -37,6 +40,21 @@ export class MineflayerWorldView implements WorldLike {
     this.minY = this.source.minY
     this.height = this.source.height
     this.options = options
+    const client = (bot as unknown as {
+      _client?: { on?: (event: string, listener: (packet: unknown) => void) => void }
+    })._client
+    if (client !== undefined && typeof client.on === 'function') {
+      const capture = (packet: unknown): void => {
+        if (packet === null || typeof packet !== 'object') return
+        const raw = packet as { worldState?: { seaLevel?: unknown }; seaLevel?: unknown }
+        const level = raw.worldState?.seaLevel ?? raw.seaLevel
+        if (typeof level === 'number' && Number.isFinite(level)) {
+          this.seaLevel = level
+        }
+      }
+      client.on('login', capture)
+      client.on('respawn', capture)
+    }
   }
 
   getState (x: number, y: number, z: number): BlockState | null {
@@ -61,6 +79,17 @@ export class MineflayerWorldView implements WorldLike {
 
   getHeight (): number {
     return this.height
+  }
+
+  getSeaLevel (): number {
+    if (this.seaLevel !== null) {
+      return this.seaLevel
+    }
+    const game = this.bot.game as unknown as { seaLevel?: number; dimension?: string }
+    if (typeof game.seaLevel === 'number') {
+      return game.seaLevel
+    }
+    return dimensionSeaLevel(parseDimensionName(game.dimension ?? 'overworld').name)
   }
 
   isLoaded (x: number, z: number): boolean {

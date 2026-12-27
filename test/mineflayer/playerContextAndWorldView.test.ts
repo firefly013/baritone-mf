@@ -70,6 +70,7 @@ describe('MineflayerWorldView', () => {
     expect(view.getMinY()).toBe(-64)
     expect(view.getMaxY()).toBe(319)
     expect(view.getHeight()).toBe(384)
+    expect(view.getSeaLevel()).toBe(63)
     expect(view.hasChunk(0, 0)).toBe(true)
     expect(view.hasChunk(1, 0)).toBe(false)
     expect(view.getBlockState(new BlockPos(5, 64, 5))).toBe(STONE)
@@ -84,6 +85,21 @@ describe('MineflayerWorldView', () => {
     expect(view.getChunkSource().getChunk(0, 0, null, false)).not.toBeNull()
     expect(view.getChunkSource().getChunk(3, 3, null, false)).toBeNull()
     expect(view.getWorldBorder().getMaxX()).toBe(14999992)
+  })
+
+  it('reads the actual SpawnInfo sea level from login/respawn packets', () => {
+    const listeners: Record<string, (packet: unknown) => void> = {}
+    const bot = {
+      ...makeBot(),
+      game: { minY: -64, height: 384, gameMode: 'survival', dimension: 'the_nether' },
+      _client: { on: (event: string, listener: (packet: unknown) => void) => { listeners[event] = listener } }
+    } as unknown as Bot
+    const view = new MineflayerWorldView(bot)
+    expect(view.getSeaLevel()).toBe(32)
+    listeners.login?.({ worldState: { seaLevel: 42 } })
+    expect(view.getSeaLevel()).toBe(42)
+    listeners.respawn?.({ worldState: { seaLevel: 31 } })
+    expect(view.getSeaLevel()).toBe(31)
   })
 })
 

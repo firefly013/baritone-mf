@@ -5,6 +5,7 @@ import type { IBaritoneCommandHost } from '../../api/command/IBaritoneCommandHos
 import type { ICommand } from '../../api/command/ICommand'
 import { AxisCommand } from './AxisCommand'
 import { BlacklistCommand } from './BlacklistCommand'
+import { BuildCommand } from './BuildCommand'
 import { ClickCommand } from './ClickCommand'
 import { ComeCommand } from './ComeCommand'
 import { CommandAlias } from './CommandAlias'
@@ -21,6 +22,7 @@ import { GoalCommand } from './GoalCommand'
 import { GotoCommand } from './GotoCommand'
 import { HelpCommand } from './HelpCommand'
 import { InvertCommand } from './InvertCommand'
+import { LitematicaCommand } from './LitematicaCommand'
 import { MineCommand } from './MineCommand'
 import { PathCommand } from './PathCommand'
 import { PickupCommand } from './PickupCommand'
@@ -31,7 +33,9 @@ import { RepackCommand } from './RepackCommand'
 import { SaveAllCommand } from './SaveAllCommand'
 import { SelCommand } from './SelCommand'
 import { SetCommand } from './SetCommand'
+import { SurfaceCommand } from './SurfaceCommand'
 import { ThisWayCommand } from './ThisWayCommand'
+import { TunnelCommand } from './TunnelCommand'
 import { VersionCommand } from './VersionCommand'
 import { WaypointsCommand } from './WaypointsCommand'
 
@@ -56,11 +60,15 @@ export class DefaultCommands {
       new ETACommand(baritone),
       new VersionCommand(baritone),
       new RepackCommand(baritone),
+      new BuildCommand(baritone),
+      // new SchematicaCommand(baritone), // commented out upstream
+      new LitematicaCommand(baritone),
       new ComeCommand(baritone),
       new AxisCommand(baritone),
       new ForceCancelCommand(baritone),
       new GcCommand(baritone),
       new InvertCommand(baritone),
+      new TunnelCommand(baritone),
       new RenderCommand(baritone),
       new FarmCommand(baritone),
       new FollowCommand(baritone),
@@ -73,6 +81,7 @@ export class DefaultCommands {
       new FindCommand(baritone),
       new MineCommand(baritone),
       new ClickCommand(baritone),
+      new SurfaceCommand(baritone),
       new ThisWayCommand(baritone),
       new WaypointsCommand(baritone),
       new CommandAlias(baritone, 'sethome', 'Sets your home waypoint', 'waypoints save home'),

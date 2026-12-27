@@ -2,6 +2,7 @@
 // (Minecraft 1.21.4 net.minecraft.core.Direction replaced by a TS class for the pathing module)
 
 import { BlockPos } from './BlockPos'
+import { Mth } from '../../utils/Mth'
 
 export class DirectionAxis {
   static readonly X = new DirectionAxis('x')
@@ -229,6 +230,14 @@ export class Direction {
 
   static from2DDataValue(value: number): Direction {
     return Direction.BY_2D_DATA[Math.abs(value % 4)]!
+  }
+
+  /**
+   * Mirrors net.minecraft.core.Direction#fromYRot: the horizontal direction an entity with the
+   * given yaw (Minecraft Notchian degrees) is facing.
+   */
+  static fromYRot(yRot: number): Direction {
+    return Direction.BY_2D_DATA[Mth.floor(yRot / 90.0 + 0.5) & 3]!
   }
 }
 

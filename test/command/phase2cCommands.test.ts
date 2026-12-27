@@ -23,6 +23,12 @@ import type { IPathFinder } from '../../src/api/pathing/calc/IPathFinder'
 import type { IPathingControlManager } from '../../src/api/pathing/calc/IPathingControlManager'
 import type { ICustomGoalProcess } from '../../src/api/process/ICustomGoalProcess'
 import { DEFAULT_PRIORITY, type IBaritoneProcess } from '../../src/api/process/IBaritoneProcess'
+import type { IBuilderProcess } from '../../src/api/process/IBuilderProcess'
+import { CompositeSchematic } from '../../src/api/schematic/CompositeSchematic'
+import type { ISchematic } from '../../src/api/schematic/ISchematic'
+import type { Vec3i } from '../../src/api/Settings'
+import { BlockState } from '../../src/utils/BlockState'
+import { FakeWorld } from '../process/processHelpers'
 import { PathingCommand } from '../../src/api/process/PathingCommand'
 import type { Goal } from '../../src/api/pathing/goals/Goal'
 import { GoalAxis } from '../../src/api/pathing/goals/GoalAxis'
@@ -127,6 +133,7 @@ class FakeCachedWorld implements ICachedWorld {
 class FakePlayerContext extends IPlayerContext {
   readonly cachedWorld = new FakeCachedWorld()
   readonly worldDataObj: IWorldData
+  readonly worldObj = new FakeWorld()
 
   constructor (
     private readonly feet: BetterBlockPos,
@@ -163,8 +170,8 @@ class FakePlayerContext extends IPlayerContext {
     throw new Error('unused')
   }
 
-  world (): never {
-    throw new Error('unused')
+  world (): FakeWorld {
+    return this.worldObj
   }
 
   objectMouseOver (): null {
@@ -312,7 +319,7 @@ class FakeHost implements IBaritoneCommandHost {
   readonly saveCalls: string[] = []
   commandManager: CommandManager | undefined
   worldScanner: { repack(ctx: IPlayerContext): number } | undefined
-  builder: { isPaused(): boolean, resume(): void } | undefined
+  builder: IBuilderProcess | undefined
 
   constructor (readonly settingsDir: string) {}
 
@@ -388,8 +395,8 @@ class FakeHost implements IBaritoneCommandHost {
     return this.worldScanner
   }
 
-  getBuilderProcess (): { isPaused(): boolean, resume(): void } | undefined {
-    return this.builder
+  getBuilderProcess (): IBuilderProcess {
+    return this.builder as IBuilderProcess
   }
 
   settings (): Settings {
@@ -587,8 +594,17 @@ describe('sel command', () => {
     expect(texts(host)).toContain('Too many arguments (expected at most 4)')
   })
 
-  it('parses fill/copy/paste arguments and reports the missing schematic builder', () => {
+  it('builds fill/copy/paste schematics through BuilderProcess', () => {
     const { host, manager } = setup()
+    const buildCalls: Array<{ name: string, schematic: ISchematic, origin: Vec3i }> = []
+    const builder = {
+      build (name: string, schematic: ISchematic, origin: Vec3i): void {
+        buildCalls.push({ name, schematic, origin })
+      },
+      isPaused: () => false,
+      resume: () => {}
+    } as unknown as IBuilderProcess
+
     manager.execute('sel set stone')
     expect(texts(host)).toContain('No selections')
 
@@ -596,7 +612,17 @@ describe('sel command', () => {
     manager.execute('sel pos2 1 1 1')
     host.logs.length = 0
     manager.execute('sel set stone')
-    expect(texts(host)).toEqual(['Schematic building is not available'])
+    expect(texts(host)).toEqual(['BuilderProcess is not available'])
+
+    host.builder = builder
+    host.logs.length = 0
+    manager.execute('sel set stone')
+    expect(texts(host)).toEqual(['Filling now'])
+    expect(buildCalls).toHaveLength(1)
+    expect(buildCalls[0]!.name).toBe('Fill')
+    expect(buildCalls[0]!.origin).toEqual(new BetterBlockPos(0, 0, 0))
+    expect(buildCalls[0]!.schematic).toBeInstanceOf(CompositeSchematic)
+    expect(buildCalls[0]!.schematic.desiredState(0, 0, 0, null, [])).toBe(BlockState.fromName('stone'))
 
     host.logs.length = 0
     manager.execute('sel set stone extra')
@@ -604,7 +630,10 @@ describe('sel command', () => {
 
     host.logs.length = 0
     manager.execute('sel replace stone dirt')
-    expect(texts(host)).toEqual(['Schematic building is not available'])
+    expect(texts(host)).toEqual(['Filling now'])
+    expect(buildCalls).toHaveLength(2)
+    expect(buildCalls[1]!.schematic.inSchematic(0, 0, 0, BlockState.fromName('stone'))).toBe(true)
+    expect(buildCalls[1]!.schematic.desiredState(0, 0, 0, BlockState.fromName('stone'), [])).toBe(BlockState.fromName('dirt'))
 
     host.logs.length = 0
     manager.execute('sel replace stone')
@@ -612,7 +641,8 @@ describe('sel command', () => {
 
     host.logs.length = 0
     manager.execute('sel cylinder stone x')
-    expect(texts(host)).toEqual(['Schematic building is not available'])
+    expect(texts(host)).toEqual(['Filling now'])
+    expect(buildCalls).toHaveLength(3)
 
     host.logs.length = 0
     manager.execute('sel cylinder stone nope')
@@ -620,16 +650,26 @@ describe('sel command', () => {
 
     host.logs.length = 0
     manager.execute('sel cleararea')
-    expect(texts(host)).toEqual(['Schematic building is not available'])
+    expect(texts(host)).toEqual(['Filling now'])
+    expect(buildCalls).toHaveLength(4)
 
     host.logs.length = 0
     manager.execute('sel copy')
-    expect(texts(host)).not.toContain('No selections')
-    expect(texts(host)).toEqual(['Schematic building is not available'])
+    expect(texts(host)).toEqual(['Selection copied'])
 
     host.logs.length = 0
     manager.execute('sel paste')
-    expect(texts(host)).toEqual(['You need to copy a selection first'])
+    expect(texts(host)).toEqual(['Building now'])
+    expect(buildCalls).toHaveLength(5)
+    expect(buildCalls[4]!.name).toBe('Paste')
+    expect(buildCalls[4]!.origin).toEqual(new BetterBlockPos(0, 0, 0))
+    expect(buildCalls[4]!.schematic).toBeInstanceOf(CompositeSchematic)
+
+    host.selectionManager.removeAllSelections()
+    host.logs.length = 0
+    const freshHost = setup()
+    freshHost.manager.execute('sel paste')
+    expect(texts(freshHost.host)).toEqual(['You need to copy a selection first'])
   })
 
   it('tab completes actions, positions, fill arguments and transform targets', () => {
