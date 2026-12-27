@@ -1,6 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Vec3 } from 'vec3'
 import { Avoidance, isMobLike } from '../../src/utils/pathing/Avoidance'
+import { CachedWorld } from '../../src/cache/CachedWorld'
+import { OVERWORLD, worldHeight } from '../../src/cache/DimensionInfo'
+import type { ChunkSnapshot } from '../../src/utils/WorldView'
 import { BetterBlockPos } from '../../src/api/utils/BetterBlockPos'
 import { BlockPos } from '../../src/api/utils/BlockPos'
 import { BlockState } from '../../src/utils/BlockState'
@@ -106,6 +112,10 @@ function entityAt (x: number, y: number, z: number, name: string, isMob?: boolea
   }
 }
 
+function withCreepy (entity: EntityLike, isCreepy: boolean | undefined): EntityLike {
+  return { ...entity, isCreepy: () => isCreepy }
+}
+
 function hash (x: number, y: number, z: number): bigint {
   return BetterBlockPos.longHash(x, y, z)
 }
@@ -187,7 +197,7 @@ describe('Avoidance', () => {
     expect(ctx.entitiesCalls).toBe(0)
   })
 
-  it('create looks up mob_spawner locations from the cached world with the upstream arguments', () => {
+  it('create looks up spawner locations from the cached world with the upstream arguments', () => {
     const settings = new Settings()
     settings.avoidance.value = true
     settings.mobSpawnerAvoidanceCoefficient.value = 2.25
@@ -204,7 +214,7 @@ describe('Avoidance', () => {
 
     const avoidances = Avoidance.create(ctx)
     expect(calls).toEqual([{
-      block: 'mob_spawner',
+      block: 'spawner',
       maximum: 1,
       centerX: 100,
       centerZ: -50,
@@ -218,6 +228,39 @@ describe('Avoidance', () => {
     expect(avoidances[1]!.coefficient(130, 64, -50)).toBe(2.25)
     expect(avoidances[1]!.coefficient(130, 69, -50)).toBe(2.25)
     expect(avoidances[1]!.coefficient(130, 70, -50)).toBe(1.0)
+  })
+
+  it('create finds spawners packed into the real cached world by the 1.21.4 spawner block name', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'baritone-p5-avoidance-'))
+    try {
+      const settings = new Settings()
+      settings.avoidance.value = true
+      settings.mobSpawnerAvoidanceCoefficient.value = 2
+      settings.mobSpawnerAvoidanceRadius.value = 3
+      settings.mobAvoidanceCoefficient.value = 1.0
+      const world = new CachedWorld(dir, OVERWORLD, settings)
+      const height = worldHeight(OVERWORLD)
+      const snapshot: ChunkSnapshot = {
+        chunkX: 0,
+        chunkZ: 0,
+        minY: OVERWORLD.minY,
+        height,
+        states: new Uint16Array(height * 256).fill(BlockState.fromName('air').stateId)
+      }
+      // ChunkSnapshot index: ((y - minY) * 256) + (z * 16) + x; local (7, 4) at world y 60.
+      snapshot.states[((60 - OVERWORLD.minY) * 256) + (4 * 16) + 7] = BlockState.fromName('spawner').stateId
+      world.queueForPacking(snapshot)
+      expect(world.getLocationsOf('spawner', 1, 0, 0, 2)).toEqual([new BlockPos(7, 60, 4)])
+
+      const ctx = new FakeCtxWithSettings(new BetterBlockPos(5, 64, 2), [], world, settings)
+      const avoidances = Avoidance.create(ctx)
+      expect(avoidances).toHaveLength(1)
+      expect(avoidances[0]!.coefficient(7, 60, 4)).toBe(2)
+      expect(avoidances[0]!.coefficient(10, 60, 4)).toBe(2) // radius 3 boundary
+      expect(avoidances[0]!.coefficient(11, 60, 4)).toBe(1.0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('create filters entities by isMobLike and keeps spiders, zombified piglins and endermen avoided', () => {
@@ -268,6 +311,39 @@ describe('Avoidance', () => {
     }
   })
 
+  it('create filters endermen through isCreepy() and keeps them avoided when metadata is unknown', () => {
+    const settings = new Settings()
+    settings.avoidance.value = true
+    settings.mobSpawnerAvoidanceCoefficient.value = 1.0
+    settings.mobAvoidanceCoefficient.value = 1.5
+    settings.mobAvoidanceRadius.value = 1
+    const ctx = new FakeCtxWithSettings(
+      new BetterBlockPos(0, 64, 0),
+      [
+        withCreepy(entityAt(10, 64, 0, 'enderman', true), false),
+        withCreepy(entityAt(20, 64, 0, 'enderman', true), true),
+        entityAt(30, 64, 0, 'enderman', true), // no isCreepy hook: conservative keep
+        withCreepy(entityAt(40, 64, 0, 'enderman', true), undefined) // unknown state: conservative keep
+      ],
+      fakeCachedWorld([], []),
+      settings
+    )
+
+    const avoidances = Avoidance.create(ctx)
+    expect(avoidances).toHaveLength(3)
+    expect(avoidances[0]!.coefficient(20, 64, 0)).toBe(1.5)
+    expect(avoidances[1]!.coefficient(30, 64, 0)).toBe(1.5)
+    expect(avoidances[2]!.coefficient(40, 64, 0)).toBe(1.5)
+    const map = new Map<bigint, number>()
+    for (const avoid of avoidances) {
+      avoid.applySpherical(map)
+    }
+    expect(map.has(hash(10, 64, 0))).toBe(false)
+    expect(map.get(hash(20, 64, 0))).toBeCloseTo(1.5)
+    expect(map.get(hash(30, 64, 0))).toBeCloseTo(1.5)
+    expect(map.get(hash(40, 64, 0))).toBeCloseTo(1.5)
+  })
+
   it('create applies spawner avoidances before mob avoidances with their configured radii', () => {
     const settings = new Settings()
     settings.avoidance.value = true
@@ -302,7 +378,7 @@ describe('Avoidance', () => {
     expect(map.has(hash(14, 64, 0))).toBe(false)
   })
 
-  it('create requires settings from ctx.settings() or the explicit settings argument', () => {
+  it('create resolves settings from ctx.settings(), explicit settings, or context.baritone.settings()', () => {
     const calls: LocationsCall[] = []
     const ctx = new FakeCtx(
       new BetterBlockPos(0, 64, 0),
@@ -316,16 +392,22 @@ describe('Avoidance', () => {
     settings.avoidance.value = true
     settings.mobSpawnerAvoidanceCoefficient.value = 1.0
     settings.mobAvoidanceCoefficient.value = 1.5
-    const avoidances = Avoidance.create(ctx, settings)
-    expect(avoidances).toHaveLength(1)
-    expect(avoidances[0]!.coefficient(1, 64, 0)).toBe(1.5)
+    const explicit = Avoidance.create(ctx, settings)
+    expect(explicit).toHaveLength(1)
+    expect(explicit[0]!.coefficient(1, 64, 0)).toBe(1.5)
+
+    const fallback = Avoidance.create(ctx, undefined, { baritone: { settings: () => settings } })
+    expect(fallback).toHaveLength(1)
+    expect(fallback[0]!.coefficient(1, 64, 0)).toBe(1.5)
   })
 })
 
 describe('isMobLike', () => {
-  it('prefers the adapter classifier over the entity name', () => {
+  it('prefers the adapter classifier over the entity name and falls back when it returns undefined', () => {
     expect(isMobLike(entityAt(0, 0, 0, 'Alex', true))).toBe(true)
     expect(isMobLike(entityAt(0, 0, 0, 'zombie', false))).toBe(false)
+    expect(isMobLike({ ...entityAt(0, 0, 0, 'zombie'), isMob: () => undefined })).toBe(true)
+    expect(isMobLike({ ...entityAt(0, 0, 0, 'Alex'), isMob: () => undefined })).toBe(false)
   })
 
   it('falls back to the 1.21.4 entity category by name when the adapter has no classifier', () => {

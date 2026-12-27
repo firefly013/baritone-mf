@@ -125,7 +125,7 @@ describe('MineflayerPlayerContext', () => {
     expect(blockHit.getDirection().name).toBe('up')
   })
 
-  it('classifies entities as mobs from the minecraft-data category and prefers that over names', () => {
+  it('classifies entities as mobs from minecraft-data category/type and defers when unknown', () => {
     const bot = makeBot()
     ;(bot as unknown as { entities: Record<string, unknown> }).entities = {
       1: { position: new Vec3(1, 64, 1), name: 'zombie', kind: 'Hostile mobs' },
@@ -133,19 +133,56 @@ describe('MineflayerPlayerContext', () => {
       3: { position: new Vec3(3, 64, 1), name: 'player', username: 'Zombie', type: 'player' },
       4: { position: new Vec3(4, 64, 1), name: 'armor_stand', kind: 'Immobile' },
       5: { position: new Vec3(5, 64, 1), name: 'arrow', kind: 'Projectiles' },
-      6: { position: new Vec3(6, 64, 1), name: 'mystery', type: 'mob' }
+      6: { position: new Vec3(6, 64, 1), name: 'mystery', type: 'mob' },
+      7: { position: new Vec3(7, 64, 1), name: 'zombie', type: 'hostile' },
+      8: { position: new Vec3(8, 64, 1), name: 'cow', type: 'animal' },
+      9: { position: new Vec3(9, 64, 1), name: 'armor_stand', type: 'living' },
+      10: { position: new Vec3(10, 64, 1), name: 'arrow', type: 'projectile' },
+      11: { position: new Vec3(11, 64, 1), name: 'pig' },
+      12: { position: new Vec3(12, 64, 1), name: 'item', type: 'other' }
     }
     const { baritone } = makeBaritone({} as IWorldData)
     const ctx = new MineflayerPlayerContext(baritone, bot)
-    const mobs = Object.fromEntries([...ctx.entities()].map(e => [e.getName(), e.isMob?.()]))
-    expect(mobs).toEqual({
-      Zombie: false,
-      zombie: true,
-      cow: true,
-      armor_stand: false,
-      arrow: false,
-      mystery: true
-    })
+    const mobs = [...ctx.entities()].map(e => [e.getName(), e.isMob?.()])
+    expect(mobs).toEqual([
+      ['zombie', true],
+      ['cow', true],
+      ['Zombie', false],
+      ['armor_stand', false],
+      ['arrow', false],
+      ['mystery', true],
+      ['zombie', true],
+      ['cow', true],
+      ['armor_stand', false],
+      ['arrow', false],
+      ['pig', undefined],
+      ['item', false]
+    ])
+  })
+
+  it('exposes EnderMan creepy from the 1.21.4 metadata index 17 only for endermen', () => {
+    const bot = makeBot()
+    const creepy: unknown[] = []
+    creepy[17] = true
+    const notCreepy: unknown[] = []
+    notCreepy[17] = false
+    ;(bot as unknown as { entities: Record<string, unknown> }).entities = {
+      1: { position: new Vec3(1, 64, 1), name: 'enderman', kind: 'Hostile mobs', metadata: creepy },
+      2: { position: new Vec3(2, 64, 1), name: 'enderman', kind: 'Hostile mobs', metadata: notCreepy },
+      3: { position: new Vec3(3, 64, 1), name: 'enderman', kind: 'Hostile mobs' },
+      4: { position: new Vec3(4, 64, 1), name: 'zombie', kind: 'Hostile mobs', metadata: creepy },
+      5: { position: new Vec3(5, 64, 1), name: 'enderman', kind: 'Hostile mobs', metadata: [] }
+    }
+    const { baritone } = makeBaritone({} as IWorldData)
+    const ctx = new MineflayerPlayerContext(baritone, bot)
+    const creepyValues = [...ctx.entities()].map(e => [e.getName(), e.isCreepy?.()])
+    expect(creepyValues).toEqual([
+      ['enderman', true],
+      ['enderman', false],
+      ['enderman', undefined],
+      ['zombie', undefined],
+      ['enderman', false]
+    ])
   })
 
   it('throws a clear error when no world data is loaded', () => {
