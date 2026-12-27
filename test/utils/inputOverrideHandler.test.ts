@@ -60,6 +60,7 @@ function createHarness (opts: HarnessOptions = {}) {
   } as unknown as PlayerLike
 
   const setHittingBlock = vi.fn()
+  const setDestroyDelay = vi.fn()
   const resetBlockRemoving = vi.fn()
   const syncHeldItem = vi.fn()
   const clickBlock = vi.fn(() => true)
@@ -69,6 +70,7 @@ function createHarness (opts: HarnessOptions = {}) {
   const processRightClick = vi.fn(opts.processRightClick ?? (() => 'FAIL' as const))
   const controller = {
     setHittingBlock,
+    setDestroyDelay,
     resetBlockRemoving,
     syncHeldItem,
     clickBlock,
@@ -107,6 +109,7 @@ function createHarness (opts: HarnessOptions = {}) {
     swing,
     controller,
     setHittingBlock,
+    setDestroyDelay,
     resetBlockRemoving,
     syncHeldItem,
     clickBlock,
@@ -214,6 +217,24 @@ describe('InputOverrideHandler', () => {
     expect(h.controlCalls).toEqual([])
   })
 
+  it('can defer block actions to tickBlockActions() so packets run after the look packet', () => {
+    const h = createHarness({ mouseOver: BLOCK_HIT })
+    h.handler.setDeferredBlockActions(true)
+    h.setPathing(true)
+    h.handler.setInputForceState(Input.MOVE_FORWARD, true)
+    h.handler.setInputForceState(Input.CLICK_LEFT, true)
+
+    h.handler.onTick(TICK_IN)
+    // controls are applied during the tick, but no block_dig / raycast happens yet
+    expect(h.controlState.forward).toBe(true)
+    expect(h.onPlayerDamageBlock).not.toHaveBeenCalled()
+    expect(h.handler.isInputForcedDown(Input.CLICK_LEFT)).toBe(true)
+
+    h.handler.tickBlockActions()
+    expect(h.onPlayerDamageBlock).toHaveBeenCalledTimes(1)
+    expect(h.swing).toHaveBeenCalledTimes(1)
+  })
+
   it('isInputForcedDown returns false for null or unknown inputs', () => {
     const h = createHarness()
     expect(h.handler.isInputForcedDown(null)).toBe(false)
@@ -262,6 +283,7 @@ describe('BlockBreakHelper through InputOverrideHandler', () => {
     h.handler.onTick(TICK_IN)
     expect(h.onPlayerDamageBlock).toHaveBeenCalledTimes(1)
     expect(h.clickBlock).not.toHaveBeenCalled()
+    expect(h.setDestroyDelay).toHaveBeenCalledWith(0)
 
     broken = false
     const callsAfterBreak = h.onPlayerDamageBlock.mock.calls.length

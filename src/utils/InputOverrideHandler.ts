@@ -69,6 +69,14 @@ export class InputOverrideHandler extends AbstractGameEventListener implements I
   private readonly blockBreakHelper: BlockBreakHelper
   private readonly blockPlaceHelper: BlockPlaceHelper
 
+  /**
+   * When true, onTick(TickEvent IN) only applies forced control states and records the click
+   * inputs; the actual block break/place ticks are deferred to tickBlockActions(), which
+   * tickDriver runs in process.nextTick after mineflayer's updatePosition has sent this tick's
+   * rotation packet. This prevents block_dig/block_place/use_item from preceding look/position.
+   */
+  private deferredBlockActions = false
+
   constructor (baritone: InputBaritoneLike, bot?: InputBotLike) {
     super()
     this.baritone = baritone
@@ -81,6 +89,11 @@ export class InputOverrideHandler extends AbstractGameEventListener implements I
   /** Late-bind the mineflayer bot (tickDriver calls this during wiring). */
   setBot (bot: InputBotLike): void {
     this.explicitBot = bot
+  }
+
+  /** Split block action ticking out of onTick into tickBlockActions() (used by tickDriver). */
+  setDeferredBlockActions (enabled: boolean): void {
+    this.deferredBlockActions = enabled
   }
 
   private resolveBot (): InputBotLike {
@@ -180,8 +193,9 @@ export class InputOverrideHandler extends AbstractGameEventListener implements I
     if (this.isInputForcedDown(Input.CLICK_LEFT)) {
       this.setInputForceState(Input.CLICK_RIGHT, false)
     }
-    this.blockBreakHelper.tick(this.isInputForcedDown(Input.CLICK_LEFT))
-    this.blockPlaceHelper.tick(this.isInputForcedDown(Input.CLICK_RIGHT))
+    if (!this.deferredBlockActions) {
+      this.tickBlockActions()
+    }
 
     if (this.inControl()) {
       this.applyForcedControls()
@@ -190,6 +204,15 @@ export class InputOverrideHandler extends AbstractGameEventListener implements I
     }
     // only set it if it was previously incorrect
     // gotta do it this way, or else it constantly thinks you're beginning a double tap W sprint lol
+  }
+
+  /**
+   * Tick the block break/place helpers (including objectMouseOver raycasting) for the forced
+   * click inputs. Called by tickDriver in the POST phase after the rotation packet is out.
+   */
+  tickBlockActions (): void {
+    this.blockBreakHelper.tick(this.isInputForcedDown(Input.CLICK_LEFT))
+    this.blockPlaceHelper.tick(this.isInputForcedDown(Input.CLICK_RIGHT))
   }
 
   inControl (): boolean {

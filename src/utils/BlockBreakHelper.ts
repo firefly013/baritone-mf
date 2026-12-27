@@ -71,8 +71,7 @@ export class BlockBreakHelper {
           // break delay timer only applies for multi-tick block breaks like vanilla
           this.breakDelayTimer = resolveSettings(this.ctx, this.settings).blockBreakSpeed.value - BlockBreakHelper.BASE_BREAK_DELAY
           // must reset controller's destroy delay to prevent the client from delaying itself unnecessarily
-          const maybeController = controller as { setDestroyDelay?: (delay: number) => void }
-          maybeController.setDestroyDelay?.(0)
+          controller.setDestroyDelay(0)
         }
       }
       // if true, we're breaking a block. if false, we broke the block this tick

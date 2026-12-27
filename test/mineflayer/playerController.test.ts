@@ -100,6 +100,25 @@ describe('MineflayerPlayerController', () => {
     expect(controller.hasBrokenBlock()).toBe(true)
   })
 
+  it('setDestroyDelay overrides the post-break holdoff', () => {
+    const { controller, written, blocks } = setup()
+    blocks.set('5,64,5', STONE)
+    const pos = new BlockPos(5, 64, 5)
+    for (let i = 0; i < 7; i++) {
+      controller.onPlayerDamageBlock(pos, Direction.UP)
+    }
+    expect(controller.hasBrokenBlock()).toBe(true)
+    const digsBefore = written.filter(w => w.name === 'block_dig').length
+    // With the default 5-tick holdoff the next call does not start the new target
+    blocks.set('6,64,5', STONE)
+    controller.onPlayerDamageBlock(new BlockPos(6, 64, 5), Direction.UP)
+    expect(written.filter(w => w.name === 'block_dig').length).toBe(digsBefore)
+    // setDestroyDelay(0) (what BlockBreakHelper calls after a break) allows starting immediately
+    controller.setDestroyDelay(0)
+    expect(controller.onPlayerDamageBlock(new BlockPos(6, 64, 5), Direction.UP)).toBe(true)
+    expect(written.filter(w => w.name === 'block_dig').length).toBe(digsBefore + 1)
+  })
+
   it('treats setHittingBlock as the isDestroying flag (upstream accessor semantics)', () => {
     const { controller } = setup()
     controller.setHittingBlock(true)

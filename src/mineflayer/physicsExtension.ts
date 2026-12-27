@@ -58,7 +58,9 @@ interface BlockLike {
   type?: number
   name?: string
   metadata?: number
+  stateId?: number
   isWaterlogged?: boolean
+  getProperties?(): Record<string, unknown>
   shapes?: number[][]
   boundingBox?: string
 }
@@ -187,6 +189,8 @@ function dimensionsForPose (pose: string): { width: number; height: number; eyeH
 interface FluidIds {
   water: number
   lava: number
+  waterMinStateId: number
+  lavaMinStateId: number
   honey: number
   waterLike: Set<number>
 }
@@ -197,7 +201,7 @@ function getFluidIds (): FluidIds {
   if (cachedFluidIds === null) {
     // Static 1.21.4 table: blocks come from prismarine-registry('1.21.4'), never from bot.registry.
     const registry = registryFactory('1.21.4') as unknown as {
-      blocksByName: Record<string, { id: number } | undefined>
+      blocksByName: Record<string, { id: number; minStateId?: number } | undefined>
     }
     const waterLike = new Set<number>()
     for (const name of ['seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column']) {
@@ -207,6 +211,8 @@ function getFluidIds (): FluidIds {
     cachedFluidIds = {
       water: registry.blocksByName.water?.id ?? 35,
       lava: registry.blocksByName.lava?.id ?? 36,
+      waterMinStateId: registry.blocksByName.water?.minStateId ?? 86,
+      lavaMinStateId: registry.blocksByName.lava?.minStateId ?? 102,
       honey: registry.blocksByName.honey_block?.id ?? -1,
       waterLike
     }
@@ -238,8 +244,41 @@ function isFluidBlock (block: BlockLike | null | undefined): boolean {
 }
 
 /**
+ * The block-state level (0 = source, 1..7 flowing, 8+ falling) for actual water/lava blocks.
+ * Other blocks that carry a water fluid state (waterlogged blocks, kelp, seagrass, bubble
+ * columns, ...) have no fluid level property; their metadata is a state index / age / etc. and
+ * must not be interpreted as a level. Returns null for those blocks.
+ */
+function fluidBlockLevel (block: BlockLike): number | null {
+  const ids = getFluidIds()
+  const isWater = block.type === ids.water ||
+    (block.type === undefined && (block.name === 'water' || block.name === 'flowing_water'))
+  const isLava = block.type === ids.lava ||
+    (block.type === undefined && (block.name === 'lava' || block.name === 'flowing_lava'))
+  if (!isWater && !isLava) {
+    return null
+  }
+  if (typeof block.getProperties === 'function') {
+    const properties = block.getProperties()
+    if (properties.level !== undefined) {
+      const level = Number(properties.level)
+      if (Number.isFinite(level)) return level
+    }
+  }
+  if (typeof block.metadata === 'number') {
+    return block.metadata
+  }
+  if (typeof block.stateId === 'number') {
+    const minStateId = isWater ? ids.waterMinStateId : ids.lavaMinStateId
+    return Math.max(0, block.stateId - minStateId)
+  }
+  return 0
+}
+
+/**
  * FluidState.getHeight(world, pos): 1.0 when the block above holds the same fluid, otherwise
- * level / 9. The block state level is 8 - metadata for water (metadata 8+ is falling -> 8/9).
+ * level / 9 for water/lava source & flowing states. Waterlogged blocks and water-like plants
+ * (kelp, seagrass, bubble column, ...) are full-source water (8/9, or 1.0 with water above).
  */
 function fluidSurfaceHeight (
   world: WorldLike,
@@ -253,8 +292,11 @@ function fluidSurfaceHeight (
   if (matcher(above)) {
     return 1.0
   }
-  const meta = block.metadata ?? 0
-  const depth = meta >= 8 ? 0 : meta
+  const level = fluidBlockLevel(block)
+  if (level === null) {
+    return 8 / 9
+  }
+  const depth = level >= 8 ? 0 : level
   return (8 - depth) / 9
 }
 
@@ -302,11 +344,15 @@ function scanFluid (
 }
 
 /**
- * Entity.updateSubmergedInWaterState: eye at pos.y + standingEyeHeight; the fluid at the
- * floored eye position counts when its surface is strictly above the eye.
+ * Entity.updateSubmergedInWaterState (1.21.4): checks the fluid at
+ * d0 = getEyeY() - 0.1111111119389534 (1/9 below the eye) and marks the eye submerged when the
+ * block surface at floor(d0) is strictly above d0. isUnderWater is that flag alone (no
+ * isInWater conjunction).
  */
+const EYE_SUBMERGED_OFFSET = 0.1111111119389534
+
 function isEyeSubmergedInWater (world: WorldLike, pos: VecLike, eyeHeight: number): boolean {
-  const eyeY = pos.y + eyeHeight
+  const eyeY = pos.y + eyeHeight - EYE_SUBMERGED_OFFSET
   const blockX = Math.floor(pos.x)
   const blockY = Math.floor(eyeY)
   const blockZ = Math.floor(pos.z)
@@ -405,6 +451,9 @@ function collidesWithPose (world: WorldLike, pos: VecLike, pose: string): boolea
 /**
  * Player.updatePlayerPose (vanilla 1.21.4): SWIMMING/FALL_FLYING have 0.6x0.6 hitbox and 0.4 eye
  * height, CROUCHING 1.5 height / 1.27 eye height, STANDING 1.8 / 1.62.
+ * Note: pose eye heights/fields are exact; prismarine's collision box swap only distinguishes
+ * swimming/fall-flying (0.6) from standing/crouching (1.8), so crouching's 1.5 collision box is
+ * not applied to movement.
  */
 function updatePose (
   world: WorldLike,
@@ -639,7 +688,7 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     const eyeSubmerged = hasWorld
       ? isEyeSubmergedInWater(world, pos, previousEyeHeight)
       : Boolean(entity.isUnderWater)
-    const underwater = eyeSubmerged && touchingWater
+    const underwater = eyeSubmerged
 
     const sprinting = computeSprinting(state)
     state.isSprinting = sprinting
@@ -722,15 +771,45 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     const yAtBranchStart = state.vel.y
     const preOnGround = Boolean(state.onGround)
 
-    // 4. Run prismarine-physics
-    const result = this.originalSimulatePlayer.call(this.botPhysics, state, world)
-    if (suppressedJump && savedControl !== undefined) {
-      state.control = savedControl
+    // 4. Run prismarine-physics with the vanilla pose collision box. prismarine's moveEntity
+    //    reads physics.playerHalfWidth / physics.playerHeight at call time; Player.updatePose
+    //    gives SWIMMING / FALL_FLYING a 0.6x0.6 box, while standing/crouching stay 1.8 tall
+    //    here (crouching's 1.5 box is not swapped into prismarine's collision; see note below).
+    const fallFlyingBox = Boolean(state.elytraFlying) || Boolean(entity.elytraFlying) || previousPose === 'fall_flying'
+    const smallPoseBox = swimming || fallFlyingBox
+    const physicsWithDimensions = this.botPhysics as BotPhysicsLike & {
+      playerHalfWidth?: number
+      playerHeight?: number
+    }
+    const hadHalfWidth = Object.prototype.hasOwnProperty.call(physicsWithDimensions, 'playerHalfWidth')
+    const hadHeight = Object.prototype.hasOwnProperty.call(physicsWithDimensions, 'playerHeight')
+    const savedHalfWidth = physicsWithDimensions.playerHalfWidth
+    const savedHeight = physicsWithDimensions.playerHeight
+    physicsWithDimensions.playerHalfWidth = 0.3
+    physicsWithDimensions.playerHeight = smallPoseBox ? 0.6 : 1.8
+    let result: PhysicsStateLike
+    try {
+      result = this.originalSimulatePlayer.call(this.botPhysics, state, world)
+    } finally {
+      if (hadHalfWidth) {
+        physicsWithDimensions.playerHalfWidth = savedHalfWidth
+      } else {
+        delete physicsWithDimensions.playerHalfWidth
+      }
+      if (hadHeight) {
+        physicsWithDimensions.playerHeight = savedHeight
+      } else {
+        delete physicsWithDimensions.playerHeight
+      }
+      if (suppressedJump && savedControl !== undefined) {
+        state.control = savedControl
+      }
     }
     const postState = (result ?? state) as PhysicsStateLike
     if (jumpTicksAfter !== null) {
       postState.jumpTicks = jumpTicksAfter
     }
+    postState.lavaHeight = lavaScan.height
     const originalInWater = postState.isInWater === true
 
     // 5. Vanilla water travel corrections vs prismarine-physics 1.11:
@@ -746,6 +825,9 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       }
       efficiency = efficiency / 3
       if (dolphinsGrace <= 0) {
+        // Note: depth-strider's horizontal *acceleration* still uses prismarine's 0.7 blend
+        // approximation rather than vanilla's movement-speed attribute; only the drag factor
+        // difference between prismarine's 0.8 and vanilla's sprinting 0.9 is corrected here.
         const prismarineDrag = 0.8 + (0.546 - 0.8) * efficiency
         const vanillaDrag = 0.9 + (0.546 - 0.9) * efficiency
         const ratio = vanillaDrag / prismarineDrag
@@ -757,6 +839,8 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       if (!outOfLiquidImpulse) {
         const gravityMultiplier = Number(postState.slowFalling ?? 0) > 0 && yAtBranchStart <= 0 ? 0.125 : 1
         const gravity = 0.08 * gravityMultiplier
+        // Note: prismarine's applyFluidMovingSpeed clamps a narrow slow-falling band to -0.003;
+        // adding gravity back is exact outside that rare band.
         postState.vel.y += gravity / 16
       }
     }

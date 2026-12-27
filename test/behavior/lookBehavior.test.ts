@@ -278,6 +278,33 @@ describe('LookBehavior rotation output', () => {
     expect(player.yRot).toBe(0)
   })
 
+  it('NONE mode keeps the last rotation actually sent instead of overwriting serverRotation', () => {
+    const { look, settings, player } = createHarness()
+    // First a SERVER target sends ~0.45 (freeLook=true)
+    player.yRot = 0
+    player.xRot = 0
+    look.updateTarget(new Rotation(0.4, 0), false)
+    expect(look.getTarget()?.mode).toBe(TargetMode.SERVER)
+    look.onPlayerUpdate(new PlayerUpdateEvent(EventState.PRE))
+    look.onPlayerUpdate(new PlayerUpdateEvent(EventState.POST))
+    const sent = look.getEffectiveRotation()
+    expect(sent).not.toBeNull()
+    expect(sent!.getYaw()).toBeCloseTo(0.4500000476837158, 10)
+
+    // Then a NONE target; camera rotation must not become the tracked server rotation
+    settings.antiCheatCompatibility.value = false
+    player.yRot = 25
+    player.xRot = -10
+    look.updateTarget(new Rotation(90, 0), false)
+    expect(look.getTarget()?.mode).toBe(TargetMode.NONE)
+    look.onPlayerUpdate(new PlayerUpdateEvent(EventState.PRE))
+    look.onPlayerUpdate(new PlayerUpdateEvent(EventState.POST))
+    const stillSent = look.getEffectiveRotation()
+    expect(stillSent).not.toBeNull()
+    expect(stillSent!.getYaw()).toBeCloseTo(0.4500000476837158, 10)
+    expect(stillSent!.getPitch()).toBeCloseTo(0, 10)
+  })
+
   it('rotates movement through onPlayerRotationMove', () => {
     const { look, player } = createHarness()
     player.yRot = 0

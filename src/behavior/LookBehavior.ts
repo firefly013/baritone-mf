@@ -419,8 +419,12 @@ export class LookBehavior extends AbstractGameEventListener implements ILookBeha
         // Equivalent to upstream RotationMoveEvent: steer movement toward the same processed rotation
         this.output?.setMovementTarget(actual)
         if (this.target.mode === TargetMode.NONE) {
-          // Just return for PRE, we still want to set target to null on POST
-          this.serverRotation = new Rotation(player.getYRot(), player.getXRot())
+          // Just return for PRE, we still want to set target to null on POST.
+          // NONE never changes the rotation sent to the server, so keep serverRotation at the
+          // last rotation Baritone actually sent instead of overwriting it with the camera's.
+          // Residual: between targets mineflayer may send the user's camera rotation without us
+          // observing packets, so getEffectiveRotation can drift from the true server rotation;
+          // fixing that would require packet interception, which design §6.2 forbids.
           return
         }
 
