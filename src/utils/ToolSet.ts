@@ -10,9 +10,11 @@
 //   effectiveness from `material` parts (`mineable/<class>`; `incorrect_for_*` blocks are
 //   pickaxe blocks), and correct-tool harvesting from `harvestTools`/`Block#canHarvest`.
 //   Sword uses Cobweb 15 and the sword_efficient block set (plant/gourd/leaves/
-//   vine_or_glow_lichen material parts); shears uses its vanilla rule speeds. If a tool is
-//   not effective, or the block requires a correct tool and the item cannot harvest it,
-//   destroy speed is 1. Efficiency adds level*level + 1 when destroy speed > 1.
+//   vine_or_glow_lichen material parts); shears uses its vanilla rule speeds. An effective
+//   tier tool keeps its tier speed even when the tier is too low to harvest drops (the
+//   `incorrect_for_<tier>_tool` rule only sets correct_for_drops=false); a non-effective tool
+//   has destroy speed 1. correct_for_drops/canHarvest only selects the 30 vs 100 divisor.
+//   Efficiency adds level*level + 1 when destroy speed > 1.
 //   `calculateSpeedVsBlock` returns 1 / (time in ticks) via speed / hardness / (30 or 100).
 // - ItemLike has no vanilla durability getters; itemSaver reads optional
 //   getDamageValue()/durabilityUsed/damage and getMaxDamage()/maxDurability/maxDamage fields,
@@ -416,12 +418,6 @@ export class ToolSet {
     } else if (tool.kind !== null) {
       destroySpeed = isEffectiveForToolClass(tool.kind, parts) ? tool.tierSpeed : 1
     } else {
-      destroySpeed = 1
-    }
-
-    // Tool destroy speed: not effective -> 1; requiresCorrectTool && !canHarvest -> 1;
-    // else tier speed.
-    if (requiresCorrectTool && !canHarvest) {
       destroySpeed = 1
     }
 

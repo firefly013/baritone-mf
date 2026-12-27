@@ -105,23 +105,27 @@ describe('ToolSet.calculateSpeedVsBlock', () => {
   })
 
   it('matches vanilla 1.21.4 breaking times for ores, obsidian, stone and dirt', () => {
-    expect(ToolSet.calculateSpeedVsBlock(stonePick(), ironOre)).toBeCloseTo(1 / 22.5, 12)
-    expect(ToolSet.calculateSpeedVsBlock(diamond(), ironOre)).toBeCloseTo(1 / 11.25, 12)
-    expect(ToolSet.calculateSpeedVsBlock(diamond(), obsidian)).toBeCloseTo(1 / 187.5, 12)
-    expect(ToolSet.calculateSpeedVsBlock(makeItem('iron_pickaxe'), obsidian)).toBeCloseTo(1 / 5000, 12)
-    expect(ToolSet.calculateSpeedVsBlock(woodenPick(), stone)).toBeCloseTo(1 / 22.5, 12)
-    expect(ToolSet.calculateSpeedVsBlock(makeItem('wooden_shovel'), dirt)).toBeCloseTo(1 / 7.5, 12)
+    expect(ToolSet.calculateSpeedVsBlock(stonePick(), ironOre)).toBeCloseTo(4 / 3 / 30, 12) // 1/22.5
+    expect(ToolSet.calculateSpeedVsBlock(diamond(), ironOre)).toBeCloseTo(8 / 3 / 30, 12) // 1/11.25
+    expect(ToolSet.calculateSpeedVsBlock(woodenPick(), ironOre)).toBeCloseTo(2 / 3 / 100, 12) // 1/150, 7.5s
+    expect(ToolSet.calculateSpeedVsBlock(EMPTY, ironOre)).toBeCloseTo(1 / 3 / 100, 12) // 1/300, 15s
+    expect(ToolSet.calculateSpeedVsBlock(diamond(), obsidian)).toBeCloseTo(8 / 50 / 30, 12) // 1/187.5
+    expect(ToolSet.calculateSpeedVsBlock(makeItem('iron_pickaxe'), obsidian)).toBeCloseTo(6 / 50 / 100, 12) // 1/833.33
+    expect(ToolSet.calculateSpeedVsBlock(stonePick(), obsidian)).toBeCloseTo(4 / 50 / 100, 12) // 1/1250
+    expect(ToolSet.calculateSpeedVsBlock(makeItem('golden_pickaxe'), obsidian)).toBeCloseTo(12 / 50 / 100, 12) // 1/416.67
+    expect(ToolSet.calculateSpeedVsBlock(woodenPick(), stone)).toBeCloseTo(2 / 1.5 / 30, 12) // 1/22.5
+    expect(ToolSet.calculateSpeedVsBlock(makeItem('wooden_shovel'), dirt)).toBeCloseTo(2 / 0.5 / 30, 12) // 1/7.5
   })
 
-  it('uses the slow unharvestable formula when the tool is not correct for the block', () => {
+  it('keeps tier speed with the 100 divisor when the tier is too low to harvest drops', () => {
     // wooden pickaxes can harvest stone, but cannot harvest iron ore
     const wooden = ToolSet.calculateSpeedVsBlock(woodenPick(), ironOre)
     const hand = ToolSet.calculateSpeedVsBlock(EMPTY, ironOre)
     const stoneOnOre = ToolSet.calculateSpeedVsBlock(stonePick(), ironOre)
-    // not harvestable, so destroy speed is 1 and the divisor is 100
-    expect(wooden).toBeCloseTo(1 / 3 / 100, 12)
+    expect(wooden).toBeCloseTo(2 / 3 / 100, 12)
     expect(hand).toBeCloseTo(1 / 3 / 100, 12)
     expect(stoneOnOre).toBeGreaterThan(wooden)
+    expect(stoneOnOre).toBeCloseTo(4 / 3 / 30, 12)
   })
 
   it('returns -1 for unbreakable blocks and Infinity for zero-hardness blocks', () => {
