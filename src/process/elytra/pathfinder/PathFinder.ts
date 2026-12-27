@@ -1,8 +1,8 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/process/elytra/pathfinder/PathFinder.java
 import { BinaryHeapOpenSet } from './BinaryHeapOpenSet'
-import { BlockPos } from './BlockPos'
+import { BlockPos } from '../../../api/utils/BlockPos'
 import { Chunk } from './Chunk'
-import { Direction } from './Direction'
+import { Direction } from '../../../api/utils/Direction'
 import { CacheMiss, NetherPathfinder } from './NetherPathfinder'
 import { NodePos } from './NodePos'
 import { PathNode } from './PathNode'

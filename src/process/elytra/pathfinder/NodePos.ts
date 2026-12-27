@@ -1,5 +1,5 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/process/elytra/pathfinder/NodePos.java
-import { BlockPos } from './BlockPos'
+import { BlockPos } from '../../../api/utils/BlockPos'
 import { Size } from './Size'
 
 /** A cube of the octree: its size and its position in units of that size. */

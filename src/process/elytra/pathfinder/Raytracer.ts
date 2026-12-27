@@ -1,9 +1,9 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/process/elytra/pathfinder/Raytracer.java
-import { BlockPos } from './BlockPos'
+import { BlockPos } from '../../../api/utils/BlockPos'
 import { Chunk } from './Chunk'
-import { Mth } from './Mth'
+import { Mth } from '../../../utils/Mth'
 import { CacheMiss, type NetherPathfinder } from './NetherPathfinder'
-import { Vec3 } from './Vec3'
+import { Vec3 } from 'vec3'
 
 /**
  * A ray through the chunk octrees: "An efficient parametric algorithm for octree traversal"

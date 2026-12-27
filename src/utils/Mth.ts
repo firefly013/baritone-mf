@@ -1,4 +1,4 @@
-// Minecraft 1.21.4 Mth.floor stand-in: the only Mth method the pathfinder uses.
+// Mirrors vanilla 1.21.4 net.minecraft.util.Mth (floor, the only Mth method the pathfinder uses).
 export const Mth = {
   floor (value: number): number {
     // Same as net.minecraft.util.Mth.floor: (int) cast truncates toward zero, then step down

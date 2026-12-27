@@ -1,7 +1,7 @@
 // Adapted from Baritone (LGPL-3.0): src/test/java/baritone/pathing/calc/openset/OpenSetsTest.java
 import { describe, expect, it } from 'vitest'
 import { BinaryHeapOpenSet } from '../../../../src/process/elytra/pathfinder/BinaryHeapOpenSet'
-import { BlockPos } from '../../../../src/process/elytra/pathfinder/BlockPos'
+import { BlockPos } from '../../../../src/api/utils/BlockPos'
 import { NodePos } from '../../../../src/process/elytra/pathfinder/NodePos'
 import { PathNode } from '../../../../src/process/elytra/pathfinder/PathNode'
 import { Size } from '../../../../src/process/elytra/pathfinder/Size'

@@ -1,5 +1,5 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/process/elytra/pathfinder/PathNode.java
-import { BlockPos } from './BlockPos'
+import { BlockPos } from '../../../api/utils/BlockPos'
 import { NodePos } from './NodePos'
 
 export class PathNode {
