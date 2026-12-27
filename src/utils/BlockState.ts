@@ -1,0 +1,157 @@
+import {
+  createBlockForStateId,
+  createBlockFromName,
+  getBlockDefForStateId,
+  type PrismarineBlock
+} from './BlockRegistry'
+
+export interface BlockDef {
+  readonly id: number
+  readonly name: string
+}
+
+export interface FluidState {
+  isEmpty (): boolean
+  isWater (): boolean
+  isLava (): boolean
+}
+
+const AIR_BLOCK_NAMES = new Set(['air', 'cave_air', 'void_air'])
+
+// LiquidBlockContainer implementations without a waterlogged block state.
+const WATER_FLUID_BLOCK_NAMES = new Set([
+  'seagrass',
+  'tall_seagrass',
+  'kelp',
+  'kelp_plant',
+  'bubble_column'
+])
+
+function fluidState (kind: 'empty' | 'water' | 'lava'): FluidState {
+  return Object.freeze({
+    isEmpty: () => kind === 'empty',
+    isWater: () => kind === 'water',
+    isLava: () => kind === 'lava'
+  })
+}
+
+const EMPTY_FLUID = fluidState('empty')
+const WATER_FLUID = fluidState('water')
+const LAVA_FLUID = fluidState('lava')
+
+function computeFluidState (name: string, waterlogged: boolean): FluidState {
+  if (name === 'water') return WATER_FLUID
+  if (name === 'lava') return LAVA_FLUID
+  if (waterlogged) return WATER_FLUID
+  if (WATER_FLUID_BLOCK_NAMES.has(name)) return WATER_FLUID
+  return EMPTY_FLUID
+}
+
+/**
+ * Immutable view of a 1.21.4 block state. Instances are cached per stateId;
+ * BlockDef values are singletons per block id.
+ */
+export class BlockState {
+  private static readonly instances = new Map<number, BlockState>()
+
+  readonly stateId: number
+  private readonly blockName: string
+  private readonly blockDef: BlockDef
+  private readonly properties: Record<string, string | number | boolean>
+  private readonly shapes: number[][]
+  private readonly boundingBox: string
+  private readonly hardness: number
+  private readonly diggable: boolean
+  private readonly waterlogged: boolean
+  private readonly fluid: FluidState
+  private readonly air: boolean
+
+  private constructor (prismarineBlock: PrismarineBlock) {
+    this.stateId = prismarineBlock.stateId
+    this.blockName = prismarineBlock.name
+    this.blockDef = getBlockDefForStateId(prismarineBlock.stateId)
+    this.properties = prismarineBlock.getProperties()
+    this.shapes = prismarineBlock.shapes
+    this.boundingBox = prismarineBlock.boundingBox
+    this.hardness = prismarineBlock.hardness
+    this.diggable = prismarineBlock.diggable
+    this.waterlogged = this.properties.waterlogged === true
+    this.fluid = computeFluidState(this.blockName, this.waterlogged)
+    this.air = AIR_BLOCK_NAMES.has(this.blockName)
+  }
+
+  static fromStateId (stateId: number): BlockState {
+    const cached = BlockState.instances.get(stateId)
+    if (cached) return cached
+    return BlockState.getOrCreate(createBlockForStateId(stateId))
+  }
+
+  static fromName (
+    name: string,
+    properties?: Record<string, string | number | boolean>
+  ): BlockState {
+    return BlockState.getOrCreate(createBlockFromName(name, properties))
+  }
+
+  private static getOrCreate (block: PrismarineBlock): BlockState {
+    const cached = BlockState.instances.get(block.stateId)
+    if (cached) return cached
+    const state = new BlockState(block)
+    BlockState.instances.set(block.stateId, state)
+    return state
+  }
+
+  getName (): string {
+    return this.blockName
+  }
+
+  getBlock (): BlockDef {
+    return this.blockDef
+  }
+
+  is (block: BlockDef): boolean {
+    return this.blockDef.id === block.id && this.blockDef.name === block.name
+  }
+
+  isAir (): boolean {
+    return this.air
+  }
+
+  isLiquid (): boolean {
+    return !this.fluid.isEmpty()
+  }
+
+  isWaterlogged (): boolean {
+    return this.waterlogged
+  }
+
+  getValue (prop: string): string | number | boolean | undefined {
+    return this.properties[prop]
+  }
+
+  hasProperty (prop: string): boolean {
+    return Object.prototype.hasOwnProperty.call(this.properties, prop)
+  }
+
+  getFluidState (): FluidState {
+    return this.fluid
+  }
+
+  getShapes (): number[][] {
+    return this.shapes
+  }
+
+  getBoundingBox (): string {
+    return this.boundingBox
+  }
+
+  getHardness (): number {
+    return this.hardness
+  }
+
+  isDiggable (): boolean {
+    return this.diggable
+  }
+}
+
+export { Blocks, blockByName } from './Blocks'
