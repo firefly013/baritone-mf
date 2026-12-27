@@ -47,7 +47,7 @@ describe('VecUtils', () => {
     expect(VecUtils.getBlockPosCenter(new BlockPos(2, -3, 4))).toEqual(new Vec3(2.5, -2.5, 4.5))
   })
 
-  it('calculateBlockCenter returns the center of a full cube collision shape', () => {
+  it('calculateBlockCenter returns the center of a full cube outline shape', () => {
     const world = worldWith(2, 3, 4, BlockState.fromName('stone'))
     expect(VecUtils.calculateBlockCenter(world, new BlockPos(2, 3, 4))).toEqual(new Vec3(2.5, 3.5, 4.5))
   })
@@ -61,16 +61,21 @@ describe('VecUtils', () => {
     expect(VecUtils.calculateBlockCenter(chest, new BlockPos(1, 2, 3))).toEqual(new Vec3(1.5, 2.4375, 3.5))
 
     const fence = worldWith(0, 0, 0, BlockState.fromName('oak_fence'))
-    // fence collision shape extends to y = 1.5: union bounds are [0.375, 0, 0.375]..[0.625, 1.5, 0.625]
-    expect(VecUtils.calculateBlockCenter(fence, new BlockPos(0, 0, 0))).toEqual(new Vec3(0.5, 0.75, 0.5))
+    // fence outline (getShape) is one block high: [0.375, 0, 0.375]..[0.625, 1, 0.625]
+    expect(VecUtils.calculateBlockCenter(fence, new BlockPos(0, 0, 0))).toEqual(new Vec3(0.5, 0.5, 0.5))
+
+    const wheat = worldWith(0, 0, 0, BlockState.fromName('wheat', { age: 0 }))
+    // wheat age 0 outline is [0, 0, 0, 1, 0.125, 1]
+    expect(VecUtils.calculateBlockCenter(wheat, new BlockPos(0, 0, 0))).toEqual(new Vec3(0.5, 0.0625, 0.5))
   })
 
-  it('calculateBlockCenter falls back to the block position center for empty shapes', () => {
+  it('calculateBlockCenter uses non-empty outline shapes such as torches and falls back for empty shapes', () => {
+    const torch = worldWith(0, 0, 0, BlockState.fromName('torch'))
+    // torch outline is [0.375, 0, 0.375, 0.625, 0.625, 0.625]
+    expect(VecUtils.calculateBlockCenter(torch, new BlockPos(0, 0, 0))).toEqual(new Vec3(0.5, 0.3125, 0.5))
+
     const air = worldWith(0, 0, 0, BlockState.fromName('air'))
     expect(VecUtils.calculateBlockCenter(air, new BlockPos(0, 0, 0))).toEqual(new Vec3(0.5, 0.5, 0.5))
-
-    const torch = worldWith(0, 0, 0, BlockState.fromName('torch'))
-    expect(VecUtils.calculateBlockCenter(torch, new BlockPos(0, 0, 0))).toEqual(new Vec3(0.5, 0.5, 0.5))
   })
 
   it('calculateBlockCenter converts BetterBlockPos to a plain BlockPos before lookup', () => {

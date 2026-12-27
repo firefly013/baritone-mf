@@ -410,6 +410,19 @@ describe('RotationUtils.reachable', () => {
     expect((hit as BlockHitResult).getDirection()).toBe(Direction.UP)
   })
 
+  it('targets small outline blocks using their outline center (wheat age 0)', () => {
+    const wheat = BlockState.fromName('wheat', { age: 0 })
+    const world = new MapWorld(new Map([['0,0,0', wheat]]))
+    const ctx = new FakeContext({ player: { x: 0.5, y: 0, z: 0.5 }, world })
+    const pos = new BlockPos(0, 0, 0)
+    const rotation = RotationUtils.reachable(ctx, pos)
+    expect(rotation).not.toBeNull()
+    const hit = RayTraceUtils.rayTraceTowards(ctx, rotation!, 4.5)
+    expect(hit.getType()).toBe(HitResultType.BLOCK)
+    expect((hit as BlockHitResult).getBlockPos().equals(pos)).toBe(true)
+    expect((hit as BlockHitResult).getDirection()).toBe(Direction.UP)
+  })
+
   it('uses the reach distance overloads consistently', () => {
     const ctx = new FakeContext({ world: wallWorld(), reach: 2.5 })
     // eye to block center is ~3.2 blocks away, beyond the controller reach of 2.5

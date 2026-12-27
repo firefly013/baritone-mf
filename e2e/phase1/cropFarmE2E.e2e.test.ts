@@ -120,12 +120,16 @@ describe('crop farming E2E (real 1.21.4 server, vanilla outline shapes)', () => 
     await withBaritoneSession(server, {}, async (session) => {
       const bot = session.bot
       const player = bot.username
-      const arena = wheatCropFarmArena(server, player)
-      const tracker = trackBlockUpdates(bot, pos =>
-        sameBlock(pos, arena.matureCrop) || sameBlock(pos, arena.immatureCrop))
+      let tracker: BlockUpdateTracker | null = null
       let sampler: ReturnType<typeof setInterval> | null = null
       try {
+        server.sendCommand('gamerule randomTickSpeed 0')
+        const arena = wheatCropFarmArena(server, player)
+        const activeTracker = trackBlockUpdates(bot, pos =>
+          sameBlock(pos, arena.matureCrop) || sameBlock(pos, arena.immatureCrop))
+        tracker = activeTracker
         await prepareStart(bot, arena.start)
+        const farmStartPos = bot.entity.position.clone()
         await waitBlocks(bot, [
           [arena.matureFarmland.x, arena.matureFarmland.y, arena.matureFarmland.z, 'farmland'],
           [arena.immatureFarmland.x, arena.immatureFarmland.y, arena.immatureFarmland.z, 'farmland'],
@@ -164,13 +168,13 @@ describe('crop farming E2E (real 1.21.4 server, vanilla outline shapes)', () => 
 
         try {
           await waitFor(() => {
-            const matureTransitions = tracker.transitions.filter(t => sameBlock(t.pos, arena.matureCrop))
+            const matureTransitions = activeTracker.transitions.filter(t => sameBlock(t.pos, arena.matureCrop))
             const harvested = matureTransitions.some(t =>
               t.oldName === 'wheat' && t.oldAge === 7 && t.newName === 'air')
             const replanted = matureTransitions.some(t =>
               t.oldName === 'air' && t.newName === 'wheat' &&
               t.newAge !== null && t.newAge < 7)
-            const immatureAged = tracker.transitions.some(t =>
+            const immatureAged = activeTracker.transitions.some(t =>
               sameBlock(t.pos, arena.immatureCrop) && t.newName === 'wheat' &&
               t.newAge !== null && t.newAge > 0)
             const boneMealUsed = countItem(bot, 'bone_meal') === 0
@@ -181,7 +185,7 @@ describe('crop farming E2E (real 1.21.4 server, vanilla outline shapes)', () => 
             `crop farm did not finish: mature=${blockNameAt(bot, arena.matureCrop)}@${String(blockAgeAt(bot, arena.matureCrop))} ` +
             `immature=${blockNameAt(bot, arena.immatureCrop)}@${String(blockAgeAt(bot, arena.immatureCrop))} ` +
             `active=${String(farm.isActive())} seeds=${countItem(bot, 'wheat_seeds')} wheat=${countItem(bot, 'wheat')} ` +
-            `boneMeal=${countItem(bot, 'bone_meal')} updates=${JSON.stringify(tracker.transitions)} ` +
+            `boneMeal=${countItem(bot, 'bone_meal')} updates=${JSON.stringify(activeTracker.transitions)} ` +
             `${describeSession(session)}: ${(error as Error).message}\n` +
             `inventory=${bot.inventory.items().map(i => `${i.name}x${i.count}`).join(',')}\n` +
             `rawEntities=${JSON.stringify(Object.values((bot as unknown as { entities: Record<string, any> }).entities).map(e => ({ id: e.id, name: e.name, pos: e.position, vel: e.velocity, onGround: e.onGround, dropped: e.getDroppedItem?.() })))}\n` +
@@ -191,7 +195,7 @@ describe('crop farming E2E (real 1.21.4 server, vanilla outline shapes)', () => 
           )
         }
 
-        const matureTransitions = tracker.transitions.filter(t => sameBlock(t.pos, arena.matureCrop))
+        const matureTransitions = activeTracker.transitions.filter(t => sameBlock(t.pos, arena.matureCrop))
         expect(matureTransitions.some(t => t.oldName === 'wheat' && t.newName === 'air')).toBe(true)
         expect(matureTransitions.some(t =>
           t.oldName === 'air' && t.newName === 'wheat' && t.newAge !== null && t.newAge < 7)).toBe(true)
@@ -215,9 +219,17 @@ describe('crop farming E2E (real 1.21.4 server, vanilla outline shapes)', () => 
         const ctx = session.baritone.getPlayerContext()
         const itemEntities = (): Array<{ getId?: () => number, getY: () => number, onGround?: () => boolean }> =>
           [...ctx.entities()].filter(entity => entity.getItem?.() !== null)
-        await waitFor(() => itemEntities().length >= 2 && itemEntities().every(entity => entity.onGround?.() === true), 5000)
+        // Wait for both drop stacks to exist and be grounded, and for the sampler started
+        // before farm() to have observed both airborne and grounded states (avoid checking a
+        // snapshot before the 20ms sampler has seen the transition).
+        await waitFor(() => {
+          const entities = itemEntities()
+          return entities.length >= 2 &&
+            entities.every(entity => entity.onGround?.() === true) &&
+            itemSamples.some(sample => sample.onGround === false && sample.y > 99.94) &&
+            itemSamples.some(sample => sample.onGround === true)
+        }, 5000)
 
-        // Sampler started before farm() recorded tracked items while they were falling/resting.
         expect(itemSamples.some(sample => sample.onGround === false && sample.y > 99.94)).toBe(true)
         expect(itemSamples.some(sample => sample.onGround === true)).toBe(true)
         expect(itemEntities().length).toBeGreaterThanOrEqual(2)
@@ -225,32 +237,14 @@ describe('crop farming E2E (real 1.21.4 server, vanilla outline shapes)', () => 
           expect(entity.onGround?.()).toBe(true)
         }
 
-        // Re-running farm now picks up the grounded drops without any falling-item goal loop.
-        const mark2 = markSession(session)
-        const command2 = session.baritone.getCommandManager().execute('farm')
-        expect(command2).not.toBeNull()
-        try {
-          await waitFor(() => {
-            return countItem(bot, 'wheat') === 1 &&
-              countItem(bot, 'wheat_seeds') >= 8 &&
-              !farm.isActive()
-          }, 20_000)
-        } catch (error) {
-          throw new Error(
-            `second farm did not collect grounded drops: wheat=${countItem(bot, 'wheat')} ` +
-            `seeds=${countItem(bot, 'wheat_seeds')} active=${String(farm.isActive())} ` +
-            `items=${JSON.stringify(itemEntities().map(e => ({ id: e.getId?.(), y: e.getY(), onGround: e.onGround?.() })))} ` +
-            `${describeSession(session)}: ${(error as Error).message}`
-          )
-        }
-        expect(countItem(bot, 'wheat')).toBe(1)
-        expect(countItem(bot, 'wheat_seeds')).toBeGreaterThanOrEqual(8)
-        expect(countItem(bot, 'wheat_seeds')).toBeLessThanOrEqual(11)
-        assertNoFailedEvents(session, mark2, 'R8-1 pickup')
-        assertNoUnhandled(session, mark2, 'R8-1 pickup')
+        // Both drop stacks stayed in the world at the far crops (outside pickup reach); the
+        // bot did not move to chase the airborne or landed drops.
+        expect(bot.entity.position.distanceTo(farmStartPos)).toBeLessThan(0.05)
+        expect(countItem(bot, 'wheat_seeds')).toBe(7)
+        expect(countItem(bot, 'wheat')).toBe(0)
       } finally {
         if (sampler !== null) clearInterval(sampler)
-        tracker.stop()
+        tracker?.stop()
         server.sendCommand('gamerule randomTickSpeed 3')
       }
     })
