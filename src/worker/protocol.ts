@@ -22,6 +22,8 @@ export interface ItemLikeSnapshot {
 
 export interface WorkerPlayerSnapshot {
   effects: { name: string; amplifier: number }[]
+  /** Player entity position at snapshot time (x, y, z); used by worker-side world scans. */
+  position?: BlockCoord
   attributes: Record<string, number>
   inventory: {
     items: ItemLikeSnapshot[]
@@ -139,6 +141,47 @@ export interface SearchRequestMessage {
   cancelBuffer?: SharedArrayBuffer
 }
 
+/** Worker-serializable block filter entry (BlockOptionalMeta state set + tracked block name). */
+export interface ScanFilterEntry {
+  /** Block name as registered (e.g. "diamond_ore"). */
+  block: string
+  /** Matching block state ids (BlockOptionalMeta#stateHashes). */
+  stateIds: number[]
+}
+
+/**
+ * World scan request handled by the path worker runtime's scan role (separate thread from A*).
+ * Mirrors MineProcess.searchWorld inputs; positions of `dropped` are mutated by prune on the
+ * worker and returned in ScanResultMessage.
+ */
+export interface ScanRequestMessage {
+  type: 'scan'
+  id: number
+  filter: ScanFilterEntry[]
+  max: number
+  alreadyKnown: BlockCoord[]
+  blacklist: BlockCoord[]
+  dropped: BlockCoord[]
+  context: CalculationContextSnapshot
+  dimension: DimensionInfo
+  /** Constant breakCostMultiplierAt override (GetToBlockCalculationContext = 1). */
+  breakCostMultiplier?: number
+}
+
+export interface ScanResultMessage {
+  type: 'scanResult'
+  id: number
+  locations: BlockCoord[]
+  /** Dropped positions not matched by prune (mutated copy from upstream searchWorld). */
+  dropped: BlockCoord[]
+}
+
+export interface ScanErrorMessage {
+  type: 'scanError'
+  id: number
+  error: string
+}
+
 export interface CancelMessage {
   type: 'cancel'
   id: number
@@ -239,10 +282,13 @@ export type MainToWorkerMessage =
   | ChunkUnloadMessage
   | BlockUpdateMessage
   | CacheChunkMessage
+  | ScanRequestMessage
 
 export type WorkerToMainMessage =
   | SearchProgressMessage
   | SearchResultMessage
+  | ScanResultMessage
+  | ScanErrorMessage
 
 /** Worker startup config passed via workerData. */
 export interface PathWorkerInitData {

@@ -13,8 +13,8 @@
 import { BlockPos } from '../api/utils/BlockPos'
 import type { IWorldScanner, ChunkPos } from '../api/cache/IWorldScanner'
 import type { IPlayerContext } from '../api/utils/IPlayerContext'
-import type { BlockOptionalMetaLookup } from '../api/utils/BlockOptionalMetaLookup'
 import type { ChunkSnapshot } from '../utils/WorldView'
+import type { WorldScanFilter } from './worldScannerHelpers'
 import {
   captureLoadedChunk,
   isAirStateId,
@@ -31,7 +31,7 @@ export class FasterWorldScanner implements IWorldScanner {
 
   scanChunkRadius (
     ctx: IPlayerContext,
-    filter: BlockOptionalMetaLookup,
+    filter: WorldScanFilter,
     max: number,
     _yLevelThreshold: number,
     maxSearchRadius: number
@@ -46,7 +46,7 @@ export class FasterWorldScanner implements IWorldScanner {
 
   scanChunk (
     ctx: IPlayerContext,
-    filter: BlockOptionalMetaLookup,
+    filter: WorldScanFilter,
     pos: ChunkPos,
     max: number,
     _yLevelThreshold: number
@@ -89,7 +89,7 @@ export class FasterWorldScanner implements IWorldScanner {
 
   private scanChunksInternal (
     ctx: IPlayerContext,
-    lookup: BlockOptionalMetaLookup,
+    lookup: WorldScanFilter,
     chunkPositions: readonly ChunkPos[],
     maxBlocks: number
   ): BlockPos[] {
@@ -112,7 +112,7 @@ export class FasterWorldScanner implements IWorldScanner {
   // max < 0 means no limit
   private scanChunkInternal (
     ctx: IPlayerContext,
-    lookup: BlockOptionalMetaLookup,
+    lookup: WorldScanFilter,
     pos: ChunkPos,
     max: number
   ): BlockPos[] {
@@ -128,7 +128,7 @@ export class FasterWorldScanner implements IWorldScanner {
   }
 
   private collectChunkSections (
-    lookup: BlockOptionalMetaLookup,
+    lookup: WorldScanFilter,
     snapshot: ChunkSnapshot,
     chunkX: number,
     chunkZ: number,
@@ -136,7 +136,6 @@ export class FasterWorldScanner implements IWorldScanner {
     max: number
   ): BlockPos[] {
     const blocks: BlockPos[] = []
-    const chunkY = snapshot.minY
     const sections = Math.floor(snapshot.height / 16)
     let i = playerSection - 1
     let j = playerSection
@@ -152,7 +151,7 @@ export class FasterWorldScanner implements IWorldScanner {
   }
 
   private visitSection (
-    lookup: BlockOptionalMetaLookup,
+    lookup: WorldScanFilter,
     snapshot: ChunkSnapshot,
     chunkX: number,
     sectionIndex: number,

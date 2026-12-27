@@ -4,15 +4,16 @@
 // chunkUnload, blockUpdate, cacheChunk) that arrive during a synchronous search are queued
 // by the Node event loop and applied only after the search returns, so the next search sees
 // them. A running search is interrupted through the shared cancelBuffer flag, not messages.
+//
+// The same worker module also serves as the dedicated scan worker (a second Worker thread
+// created by PathWorkerClient): it handles world-scan requests through handleScanRequest so
+// scans can never be blocked behind a long synchronous A* search.
 
 import { parentPort, workerData } from 'node:worker_threads'
-import { Vec3 } from 'vec3'
 import { Settings } from '../api/Settings'
 import { goalFromJSON, setGoalSettings } from '../api/pathing/goals'
 import { AStarPathFinder } from '../pathing/calc/AStarPathFinder'
 import { CalculationContext } from '../pathing/movement/CalculationContext'
-import { WorkerBuilderCalculationContext } from './builderCalculationContext'
-import { COST_INF } from '../api/pathing/movement/ActionCosts'
 import { Moves } from '../pathing/movement/Moves'
 import { MovementDownward } from '../pathing/movement/movements/MovementDownward'
 import { MovementPillar } from '../pathing/movement/movements/MovementPillar'
@@ -24,335 +25,30 @@ import { MovementDiagonal } from '../pathing/movement/movements/MovementDiagonal
 import { MovementParkour } from '../pathing/movement/movements/MovementParkour'
 import { PathCalculationResultType, type PathCalculationResult } from '../api/utils/PathCalculationResult'
 import { BetterBlockPos } from '../api/utils/BetterBlockPos'
-import { BlockPos } from '../api/utils/BlockPos'
-import { AABB } from '../api/utils/AABB'
-import { IPlayerContext } from '../api/utils/IPlayerContext'
 import { IPath } from '../api/pathing/calc/IPath'
-import { BlockState } from '../utils/BlockState'
 import { WorldMirror } from './worldMirror'
-import { MirrorCachedWorld, mirrorWorldData } from './mirrorCachedWorld'
+import { createCalculationContext, type PathWorkerState } from './workerContext'
+import { handleScanRequest } from './worldScan'
+export { createCalculationContext } from './workerContext'
+export type { PathWorkerState } from './workerContext'
+import { MirrorCachedWorld } from './mirrorCachedWorld'
 import { applySettingsSnapshot } from './settingsSnapshot'
-import { isUltraWarm, type DimensionInfo } from '../cache/DimensionInfo'
 import { Favoring } from '../utils/pathing/Favoring'
-import type { IBaritone } from '../api/IBaritone'
-import type { IWorldData } from '../api/cache/IWorldData'
-import type { ICachedWorld } from '../api/cache/ICachedWorld'
 import type { Goal } from '../api/pathing/goals/Goal'
 import type { IMovement } from '../api/pathing/movement/IMovement'
-import type { EquipmentSlot, ItemLike, InventoryLike, PlayerLike, FoodDataLike, AbilitiesLike, EffectInstanceLike } from '../api/utils/PlayerLike'
-import type { WorldLike, ClipOptions } from '../api/utils/WorldLike'
-import type { WorldBorderLike } from '../api/utils/WorldBorderLike'
-import type { IPlayerController, ClickType, InteractionHand, GameMode } from '../api/utils/IPlayerController'
-import type { Direction } from '../api/utils/Direction'
-import type { BlockHitResult, HitResult } from '../api/utils/HitResult'
-import type { EntityLike } from '../api/utils/EntityLike'
 import type {
-  AvoidanceEntitySnapshot,
   BlockCoord,
-  ItemLikeSnapshot,
   MainToWorkerMessage,
   PathStepDescriptor,
   PathStepKind,
   PathWorkerInitData,
   SearchRequestMessage,
   SearchResultMessage,
-  WorkerPlayerSnapshot,
-  WorkerToMainMessage
+  ScanErrorMessage,
+  ScanResultMessage
 } from './protocol'
 
 const PROGRESS_THROTTLE_MS = 50
-const AIR = BlockState.fromStateId(0)
-
-export interface PathWorkerState {
-  mirror: WorldMirror
-  cachedWorld: MirrorCachedWorld
-  settings: Settings
-  postMessage?: (message: WorkerToMainMessage) => void
-}
-
-const EMPTY_ITEM: ItemLike = {
-  type: 0,
-  name: 'air',
-  count: 0,
-  enchantments: [],
-  isEmpty: () => true
-}
-
-function itemFromSnapshot (snapshot: ItemLikeSnapshot): ItemLike {
-  const damage = snapshot.damage
-  const maxDamage = snapshot.maxDamage
-  return {
-    type: snapshot.type,
-    name: snapshot.name,
-    count: snapshot.count,
-    enchantments: snapshot.enchantments?.map(e => ({ name: e.name, level: e.level })) ?? [],
-    isEmpty: () => snapshot.count <= 0,
-    ...(damage === undefined ? {} : { getDamageValue: () => damage }),
-    ...(maxDamage === undefined ? {} : { getMaxDamage: () => maxDamage })
-  }
-}
-
-class WorkerInventory implements InventoryLike {
-  readonly items: readonly ItemLike[]
-  selected: number
-  readonly offhand: readonly ItemLike[]
-
-  constructor (inventory: WorkerPlayerSnapshot['inventory']) {
-    this.items = inventory.items.map(itemFromSnapshot)
-    this.selected = inventory.selected
-    this.offhand = inventory.offhand.map(itemFromSnapshot)
-  }
-
-  getItem (slot: number): ItemLike {
-    return this.items[slot] ?? EMPTY_ITEM
-  }
-}
-
-class WorkerPlayer implements PlayerLike {
-  private readonly inventory: WorkerInventory
-  private readonly equipment: Partial<Record<EquipmentSlot, ItemLike>>
-  private readonly effects: Map<string, number>
-  private readonly attributes: Record<string, number>
-  private readonly foodLevel: number
-  private readonly creative: boolean
-
-  constructor (snapshot: WorkerPlayerSnapshot) {
-    this.inventory = new WorkerInventory(snapshot.inventory)
-    this.equipment = {}
-    if (snapshot.equipment !== undefined) {
-      for (const [slot, item] of Object.entries(snapshot.equipment)) {
-        if (item !== undefined) {
-          this.equipment[slot as EquipmentSlot] = itemFromSnapshot(item)
-        }
-      }
-    }
-    this.effects = new Map(snapshot.effects.map(e => [e.name, e.amplifier]))
-    this.attributes = snapshot.attributes
-    this.foodLevel = snapshot.foodLevel
-    this.creative = snapshot.creative
-  }
-
-  position (): Vec3 { return new Vec3(0, 0, 0) }
-  getX (): number { return 0 }
-  getY (): number { return 0 }
-  getZ (): number { return 0 }
-  getDeltaMovement (): Vec3 { return new Vec3(0, 0, 0) }
-  onGround (): boolean { return false }
-  isInWater (): boolean { return false }
-  isInLava (): boolean { return false }
-  isSwimming (): boolean { return false }
-  isUnderWater (): boolean { return false }
-  isFallFlying (): boolean { return false }
-  isCrouching (): boolean { return false }
-  isSprinting (): boolean { return false }
-  setSprinting (_sprinting: boolean): void {}
-  getYRot (): number { return 0 }
-  getXRot (): number { return 0 }
-  setYRot (_yRot: number): void {}
-  setXRot (_xRot: number): void {}
-  yRotO = 0
-  xRotO = 0
-  // SprintJump (the only getSpeed consumer) runs on the main thread; worker pathfinding never reads it.
-  getSpeed (): number { return 0.13 }
-  getEyeHeight (_pose?: string): number { return 1.62 }
-  getEyePosition (_partialTicks?: number): Vec3 { return new Vec3(0, 1.62, 0) }
-  getFoodData (): FoodDataLike { return { getFoodLevel: () => this.foodLevel } }
-  getAirSupply (): number { return 300 }
-  getMaxAirSupply (): number { return 300 }
-  getAbilities (): AbilitiesLike { return { flying: false } }
-  getInventory (): InventoryLike { return this.inventory }
-  onClimbable (): boolean { return false }
-  isInWall (): boolean { return false }
-  getBoundingBox (): AABB { return new AABB(0, 0, 0, 0.6, 1.8, 0.6) }
-  getFluidHeight (_fluid: string): number { return 0 }
-  horizontalCollision = false
-  blockPosition (): BlockPos { return new BlockPos(0, 0, 0) }
-  getBlockX (): number { return 0 }
-  getBlockY (): number { return 0 }
-  getBlockZ (): number { return 0 }
-  hasEffect (effect: string): boolean { return this.effects.has(effect) }
-  getEffect (effect: string): EffectInstanceLike | null {
-    const amplifier = this.effects.get(effect)
-    return amplifier === undefined ? null : { getAmplifier: () => amplifier }
-  }
-  getAttributeValue (attribute: string): number { return this.attributes[attribute] ?? 0 }
-  getItemInHand (): ItemLike { return this.inventory.getItem(this.inventory.selected) }
-  getItemBySlot (slot: EquipmentSlot): ItemLike {
-    const captured = this.equipment[slot]
-    if (captured !== undefined) return captured
-    if (slot === 'mainhand') return this.getItemInHand()
-    if (slot === 'offhand') return this.inventory.offhand[0] ?? EMPTY_ITEM
-    return EMPTY_ITEM
-  }
-  isHandsBusy (): boolean { return false }
-  swing (): void {}
-  isCreative (): boolean { return this.creative }
-  inventoryMenu = { containerId: 0 }
-  containerMenu = { containerId: 0 }
-}
-
-class WorkerWorld implements WorldLike {
-  readonly minY: number
-  readonly height: number
-  private readonly mirror: WorldMirror
-  private readonly border: WorldBorderLike
-  private readonly dimension: DimensionInfo
-
-  constructor (mirror: WorldMirror, border: WorldBorderLike, dimension: DimensionInfo) {
-    this.mirror = mirror
-    this.minY = mirror.minY
-    this.height = mirror.height
-    this.border = border
-    this.dimension = dimension
-  }
-
-  getState (x: number, y: number, z: number): BlockState | null {
-    return this.mirror.getState(x, y, z)
-  }
-
-  hasChunk (chunkX: number, chunkZ: number): boolean {
-    return this.mirror.hasChunk(chunkX, chunkZ)
-  }
-
-  getBlockState (pos: BlockPos): BlockState {
-    return this.mirror.getState(pos.x, pos.y, pos.z) ?? AIR
-  }
-
-  getMinY (): number { return this.minY }
-  getMaxY (): number { return this.minY + this.height - 1 }
-  getHeight (): number { return this.height }
-
-  isLoaded (x: number, z: number): boolean {
-    return this.mirror.hasChunk(x >> 4, z >> 4)
-  }
-
-  clip (_start: Vec3, _end: Vec3, _options: ClipOptions): HitResult {
-    throw new Error('WorkerWorld.clip is not available in the path worker')
-  }
-
-  getWorldBorder (): WorldBorderLike {
-    return this.border
-  }
-
-  dimensionType (): { ultraWarm(): boolean } {
-    return { ultraWarm: () => isUltraWarm(this.dimension) }
-  }
-}
-
-class WorkerPlayerController implements IPlayerController {
-  setDestroyDelay (_delay: number): void {}
-  private readonly settings: Settings
-
-  constructor (settings: Settings) {
-    this.settings = settings
-  }
-
-  private unsupported (name: string): never {
-    throw new Error(`WorkerPlayerController.${name} is not available in the path worker`)
-  }
-
-  syncHeldItem (): void { this.unsupported('syncHeldItem') }
-  hasBrokenBlock (): boolean { return this.unsupported('hasBrokenBlock') }
-  onPlayerDamageBlock (_pos: BlockPos, _side: Direction): boolean { return this.unsupported('onPlayerDamageBlock') }
-  resetBlockRemoving (): void { this.unsupported('resetBlockRemoving') }
-  windowClick (_windowId: number, _slotId: number, _mouseButton: number, _clickType: ClickType, _player: PlayerLike): void {
-    this.unsupported('windowClick')
-  }
-  getGameType (): GameMode { return this.unsupported('getGameType') }
-  processRightClickBlock (_player: PlayerLike, _world: WorldLike, _hand: InteractionHand, _result: BlockHitResult): 'SUCCESS' | 'CONSUME' | 'PASS' | 'FAIL' {
-    return this.unsupported('processRightClickBlock')
-  }
-  processRightClick (_player: PlayerLike, _world: WorldLike, _hand: InteractionHand): 'SUCCESS' | 'CONSUME' | 'PASS' | 'FAIL' {
-    return this.unsupported('processRightClick')
-  }
-  clickBlock (_loc: BlockPos, _face: Direction): boolean { return this.unsupported('clickBlock') }
-  setHittingBlock (_hittingBlock: boolean): void { this.unsupported('setHittingBlock') }
-  getBlockReachDistance (): number { return this.settings.blockReachDistance.value }
-}
-
-/** EntityLike view over a main-thread entity snapshot for worker-side Avoidance.create. */
-class WorkerAvoidanceEntity {
-  private readonly snapshot: AvoidanceEntitySnapshot
-  private readonly positionVec: Vec3
-
-  constructor (snapshot: AvoidanceEntitySnapshot) {
-    this.snapshot = snapshot
-    this.positionVec = new Vec3(snapshot.x, snapshot.y, snapshot.z)
-  }
-
-  get position (): Vec3 {
-    return this.positionVec
-  }
-
-  getX (): number { return this.snapshot.x }
-  getY (): number { return this.snapshot.y }
-  getZ (): number { return this.snapshot.z }
-  blockPosition (): BlockPos { return new BlockPos(this.snapshot.x, this.snapshot.y, this.snapshot.z) }
-  getName (): string { return this.snapshot.name }
-  getType (): string {
-    return this.snapshot.type ?? (this.snapshot.name.includes(':') ? this.snapshot.name : `minecraft:${this.snapshot.name}`)
-  }
-
-  getCategory (): string | undefined {
-    return this.snapshot.category ?? undefined
-  }
-
-  isMob (): boolean | undefined {
-    if (this.snapshot.mob !== null) {
-      return this.snapshot.mob
-    }
-    if (this.snapshot.category !== null) {
-      return this.snapshot.category === 'Hostile mobs' || this.snapshot.category === 'Passive mobs'
-    }
-    return undefined
-  }
-
-  isCreepy (): boolean | undefined {
-    return this.snapshot.creepy === null ? undefined : this.snapshot.creepy
-  }
-
-  isLiving (): boolean {
-    return this.snapshot.living === true
-  }
-
-  isAlive (): boolean {
-    return this.snapshot.alive
-  }
-}
-
-class WorkerPlayerContext extends IPlayerContext {
-  private readonly settingsImpl: Settings
-  private readonly playerImpl: WorkerPlayer
-  private readonly worldImpl: WorkerWorld
-  private readonly worldDataImpl: IWorldData
-  private readonly controllerImpl: WorkerPlayerController
-  private readonly entitiesList: readonly EntityLike[]
-
-  constructor (
-    settings: Settings,
-    player: WorkerPlayer,
-    world: WorkerWorld,
-    worldData: IWorldData,
-    entities: readonly EntityLike[] = []
-  ) {
-    super()
-    this.settingsImpl = settings
-    this.playerImpl = player
-    this.worldImpl = world
-    this.worldDataImpl = worldData
-    this.controllerImpl = new WorkerPlayerController(settings)
-    this.entitiesList = entities
-  }
-
-  player (): PlayerLike { return this.playerImpl }
-  playerController (): IPlayerController { return this.controllerImpl }
-  world (): WorldLike { return this.worldImpl }
-  worldData (): IWorldData { return this.worldDataImpl }
-  objectMouseOver (): HitResult | null { return null }
-  viewerPos (): BetterBlockPos { return new BetterBlockPos(0, 0, 0) }
-  entities (): Iterable<EntityLike> { return this.entitiesList }
-  settings (): Settings { return this.settingsImpl }
-}
 
 /** Minimal IPath over the previous search's positions; Favoring only reads positions(). */
 class SnapshotPath extends IPath {
@@ -384,85 +80,6 @@ class SnapshotPath extends IPath {
 
 function toBlockCoord (pos: { x: number; y: number; z: number }): BlockCoord {
   return [pos.x, pos.y, pos.z]
-}
-
-function avoidanceWorldData (
-  state: PathWorkerState,
-  dimension: DimensionInfo,
-  spawners: readonly BlockCoord[]
-): IWorldData & { dimension: DimensionInfo } {
-  const base = mirrorWorldData(state.cachedWorld)
-  const baseCache = base.getCachedWorld()
-  const cached: ICachedWorld = {
-    getRegion: (regionX, regionZ) => baseCache.getRegion(regionX, regionZ),
-    queueForPacking: () => { throw new Error('MirrorCachedWorld is read-only') },
-    isCached: (blockX, blockZ) => baseCache.isCached(blockX, blockZ),
-    // The main thread already queried spawners around the real player feet with upstream args;
-    // return exactly those (ignoring the worker player's placeholder position).
-    getLocationsOf: (block, maximum, centerX, centerZ, maxRegionDistanceSq) =>
-      block === 'spawner'
-        ? spawners.map(([x, y, z]) => new BlockPos(x, y, z))
-        : baseCache.getLocationsOf(block, maximum, centerX, centerZ, maxRegionDistanceSq),
-    reloadAllFromDisk: () => {},
-    save: () => {}
-  }
-  return {
-    getCachedWorld: () => cached,
-    getWaypoints: () => base.getWaypoints(),
-    dimension
-  }
-}
-
-export function createCalculationContext (
-  message: SearchRequestMessage,
-  state: PathWorkerState
-): { context: CalculationContext, playerContext: WorkerPlayerContext } {
-  const snapshot = message.context
-  applySettingsSnapshot(state.settings, snapshot.settings)
-  const border = snapshot.worldBorder
-  const worldBorder: WorldBorderLike = {
-    getMinX: () => border.minX,
-    getMaxX: () => border.maxX,
-    getMinZ: () => border.minZ,
-    getMaxZ: () => border.maxZ
-  }
-  const world = new WorkerWorld(state.mirror, worldBorder, message.dimension)
-  const entities: EntityLike[] = (message.avoidance?.entities ?? [])
-    .map(entity => new WorkerAvoidanceEntity(entity) as unknown as EntityLike)
-  const worldData = avoidanceWorldData(state, message.dimension, message.avoidance?.spawners ?? [])
-  const player = new WorkerPlayer(snapshot.player)
-  const playerContext = new WorkerPlayerContext(state.settings, player, world, worldData, entities)
-  const baritone = {
-    settings: () => state.settings,
-    getPlayerContext: () => playerContext,
-    logDirect: () => {},
-    logNotification: () => {},
-    logDebug: () => {}
-  } as unknown as IBaritone
-  const context: CalculationContext = snapshot.builder !== undefined
-    ? new WorkerBuilderCalculationContext(baritone, snapshot.builder)
-    : new CalculationContext(baritone, true)
-  if (snapshot.allowFallIntoLava !== undefined) {
-    context.allowFallIntoLava = snapshot.allowFallIntoLava
-  }
-  if (snapshot.minFallHeight !== undefined) {
-    context.minFallHeight = snapshot.minFallHeight
-  }
-  if (snapshot.maxFallHeightNoWater !== undefined) {
-    context.maxFallHeightNoWater = snapshot.maxFallHeightNoWater
-  }
-  if (snapshot.jumpPenalty !== undefined) {
-    context.jumpPenalty = snapshot.jumpPenalty
-  }
-  if (snapshot.backtrackCostFavoringCoefficient !== undefined) {
-    context.backtrackCostFavoringCoefficient = snapshot.backtrackCostFavoringCoefficient
-  }
-  if (snapshot.forbidBlockChanges === true) {
-    context.costOfPlacingAt = () => COST_INF
-    context.breakCostMultiplierAt = () => COST_INF
-    context.placeBucketCost = () => COST_INF
-  }
-  return { context, playerContext }
 }
 
 function movementStepKind (movement: IMovement): PathStepKind {
@@ -596,7 +213,10 @@ export function handleSearchRequest (message: SearchRequestMessage, state: PathW
   }
 }
 
-function handleWorkerMessage (message: MainToWorkerMessage, state: PathWorkerState): SearchResultMessage | null {
+function handleWorkerMessage (
+  message: MainToWorkerMessage,
+  state: PathWorkerState
+): SearchResultMessage | ScanResultMessage | ScanErrorMessage | null {
   switch (message.type) {
     case 'chunkLoad':
       state.mirror.applyChunkLoad(message)
@@ -612,6 +232,8 @@ function handleWorkerMessage (message: MainToWorkerMessage, state: PathWorkerSta
       return null
     case 'search':
       return handleSearchRequest(message, state)
+    case 'scan':
+      return handleScanRequest(message, state)
     case 'cancel':
       // A synchronous search cannot yield to process this message; the shared cancelBuffer
       // is the mechanism that interrupts a running search. Accept and ignore it here.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Vec3 } from 'vec3'
 import { GetToBlockProcess } from '../../src/process/GetToBlockProcess'
 import { Settings } from '../../src/api/Settings'
@@ -25,6 +25,8 @@ import type { ILookBehavior } from '../../src/api/behavior/ILookBehavior'
 import type { IInputOverrideHandler } from '../../src/api/utils/IInputOverrideHandler'
 import type { Rotation } from '../../src/api/utils/Rotation'
 import type { IPlayerContext } from '../../src/api/utils/IPlayerContext'
+import type { PathScanOutcome, PathScanRequest } from '../../src/worker/pathWorkerClient'
+import type { ScanFilterEntry } from '../../src/worker/protocol'
 import { TestContext, TestPlayer, TestWorld } from '../pathing/movement/helpers'
 
 const STONE = BlockState.fromName('stone')
@@ -86,6 +88,7 @@ interface SetupOptions {
   playerPos?: { x: number; y: number; z: number }
   cached?: Partial<ICachedWorld>
   pathStart?: BetterBlockPos
+  scanWorker?: { scan(request: PathScanRequest): Promise<PathScanOutcome> }
 }
 
 function setup (opts: SetupOptions = {}) {
@@ -114,7 +117,7 @@ function setup (opts: SetupOptions = {}) {
     isInputForcedDown: (input: Input) => forcedInputs.get(input) ?? false
   } as unknown as IInputOverrideHandler
   const logs = { direct: [] as string[], debug: [] as string[], notification: [] as string[] }
-  const baritone = {
+  const baritoneObject: Record<string, unknown> = {
     settings: () => settings,
     getPlayerContext: () => ctx,
     getPathingBehavior: () => pathingBehavior,
@@ -123,7 +126,11 @@ function setup (opts: SetupOptions = {}) {
     logDirect: (message: string) => logs.direct.push(message),
     logNotification: (message: string) => logs.notification.push(message),
     logDebug: (message: string) => logs.debug.push(message)
-  } as unknown as IBaritone
+  }
+  if (opts.scanWorker !== undefined) {
+    baritoneObject.pathWorker = opts.scanWorker
+  }
+  const baritone = baritoneObject as unknown as IBaritone
   const process = new GetToBlockProcess(baritone)
   return { process, settings, world, ctx, player, lookTargets, forcedInputs, logs, baritone }
 }
@@ -423,4 +430,169 @@ describe('GetToBlockProcess', () => {
     expect(forcedInputs.size).toBe(0)
     expect(process.displayName()).toBe('INACTIVE')
   })
+
+  it('offloads getToBlock rescans to the async worker and pauses while the initial scan is pending', async () => {
+    const world = new LoadedChunkWorld().loadChunk(0, 0).set(5, 5, 5, STONE)
+    const worker = new FakeAsyncScanWorker()
+    const { process } = setup({ world, scanWorker: worker })
+    process.getToBlock(new BlockOptionalMeta('stone'))
+    expect(process.isActive()).toBe(true)
+    expect(worker.requests).toHaveLength(1)
+    const request = worker.requests[0]!
+    expect(request.max).toBe(64)
+    expect(request.breakCostMultiplier).toBe(1)
+    expect(request.alreadyKnown).toEqual([])
+    expect(request.blacklist).toEqual([])
+    expect(request.dropped).toEqual([])
+    expect((request.filter as ScanFilterEntry[]).map(e => e.block)).toEqual(['stone'])
+    expect(request.context.player.position).toEqual([0.5, 5, 0.5])
+    expect(process.displayName0()).toContain('no known locations')
+
+    const waiting = process.onTick(false, true)!
+    expect(waiting.commandType).toBe(PathingCommandType.REQUEST_PAUSE)
+    expect(process.isActive()).toBe(true)
+    expect(worker.requests).toHaveLength(1)
+
+    worker.resolve(0, { locations: [new BlockPos(5, 5, 5)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(process.displayName0()).toContain('1 known locations')
+    const cmd = process.onTick(false, true)!
+    expect(cmd.commandType).toBe(PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+    expect(cmd.goal!.isInGoal(6, 5, 5)).toBe(true)
+  })
+
+  it('keeps last known locations while a rescan is in flight and coalesces re-requests', async () => {
+    const world = new LoadedChunkWorld().loadChunk(0, 0).set(5, 5, 5, STONE)
+    const worker = new FakeAsyncScanWorker()
+    const settings = new Settings()
+    settings.mineGoalUpdateInterval.value = 1
+    const { process } = setup({ world, settings, scanWorker: worker })
+    process.getToBlock(new BlockOptionalMeta('stone'))
+    worker.resolve(0, { locations: [new BlockPos(5, 5, 5)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+
+    const first = process.onTick(false, true)!
+    expect(first.goal!.isInGoal(6, 5, 5)).toBe(true)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(worker.requests).toHaveLength(2)
+    expect(worker.requests[1]!.alreadyKnown).toEqual([{ x: 5, y: 5, z: 5 }])
+
+    const second = process.onTick(false, true)!
+    expect(second.goal!.isInGoal(6, 5, 5)).toBe(true)
+    const third = process.onTick(false, true)!
+    expect(third.goal!.isInGoal(6, 5, 5)).toBe(true)
+    expect(worker.requests).toHaveLength(2)
+
+    worker.resolve(1, { locations: [new BlockPos(10, 5, 10)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(worker.requests).toHaveLength(3)
+    expect(worker.requests[2]!.alreadyKnown).toEqual([{ x: 5, y: 5, z: 5 }])
+    worker.resolve(2, { locations: [new BlockPos(10, 5, 10)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(process.displayName0()).toContain('1 known locations')
+    expect(process.onTick(false, true)!.goal!.isInGoal(11, 5, 10)).toBe(true)
+    expect(worker.requests).toHaveLength(3)
+  })
+
+  it('ignores stale target results when getToBlock changes target mid-scan', async () => {
+    const world = new LoadedChunkWorld().loadChunk(0, 0)
+      .set(5, 5, 5, STONE)
+      .set(7, 5, 7, BlockState.fromName('chest'))
+    const worker = new FakeAsyncScanWorker()
+    const { process } = setup({ world, scanWorker: worker })
+    process.getToBlock(new BlockOptionalMeta('stone'))
+    process.getToBlock(new BlockOptionalMeta('chest'))
+    expect(worker.requests).toHaveLength(1)
+    worker.resolve(0, { locations: [new BlockPos(5, 5, 5)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(worker.requests).toHaveLength(2)
+    expect((worker.requests[1]!.filter as ScanFilterEntry[]).map(e => e.block)).toEqual(['chest'])
+    expect(process.displayName0()).toContain('no known locations')
+    worker.resolve(1, { locations: [new BlockPos(7, 5, 7)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(process.displayName0()).toContain('1 known locations')
+    const cmd = process.onTick(false, true)!
+    expect(cmd.goal!.isInGoal(8, 5, 7)).toBe(true)
+    expect(cmd.goal!.isInGoal(5, 5, 5)).toBe(false)
+  })
+
+  it('filters worker scan results against the current blacklist and sends it in rescans', async () => {
+    const world = new LoadedChunkWorld().loadChunk(0, 0).set(5, 5, 5, STONE).set(10, 5, 10, STONE)
+    const settings = new Settings()
+    settings.mineGoalUpdateInterval.value = 1
+    const worker = new FakeAsyncScanWorker()
+    const { process } = setup({ world, settings, scanWorker: worker })
+    process.getToBlock(new BlockOptionalMeta('stone'))
+    worker.resolve(0, {
+      locations: [new BlockPos(5, 5, 5), new BlockPos(10, 5, 10)],
+      dropped: []
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(process.displayName0()).toContain('2 known locations')
+    expect(process.blacklistClosest()).toBe(true)
+    expect(process.displayName0()).toContain('1 known locations')
+
+    process.onTick(false, true)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(worker.requests).toHaveLength(2)
+    expect(worker.requests[1]!.blacklist).toEqual([{ x: 5, y: 5, z: 5 }])
+    // Worker returns the blacklisted location again; the current blacklist filters it on apply.
+    worker.resolve(1, {
+      locations: [new BlockPos(5, 5, 5), new BlockPos(10, 5, 10)],
+      dropped: []
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(process.displayName0()).toContain('1 known locations')
+    const cmd = process.onTick(false, true)!
+    expect(cmd.goal!.isInGoal(11, 5, 10)).toBe(true)
+    expect(cmd.goal!.isInGoal(6, 5, 5)).toBe(false)
+  })
+
+  it('logs worker scan errors and retries rescans for the active target', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const world = new LoadedChunkWorld().loadChunk(0, 0).set(5, 5, 5, STONE)
+      const worker = new FakeAsyncScanWorker()
+      const { process } = setup({ world, scanWorker: worker })
+      process.getToBlock(new BlockOptionalMeta('stone'))
+      worker.reject(0, new Error('get scan boom'))
+      await new Promise(resolve => setImmediate(resolve))
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('GetToBlockProcess rescan failed: Error: get scan boom'))
+      const waiting = process.onTick(false, true)!
+      expect(waiting.commandType).toBe(PathingCommandType.REQUEST_PAUSE)
+      expect(worker.requests).toHaveLength(2)
+      expect(worker.requests[1]!.alreadyKnown).toEqual([])
+      worker.resolve(1, { locations: [new BlockPos(5, 5, 5)], dropped: [] })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(process.displayName0()).toContain('1 known locations')
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })
+
+
+class FakeAsyncScanWorker {
+  readonly requests: PathScanRequest[] = []
+  private readonly pending: Array<{
+    resolve: (outcome: PathScanOutcome) => void
+    reject: (error: Error) => void
+  }> = []
+
+  scan (request: PathScanRequest): Promise<PathScanOutcome> {
+    this.requests.push(request)
+    return new Promise<PathScanOutcome>((resolve, reject) => {
+      this.pending.push({ resolve, reject })
+    })
+  }
+
+  resolve (index: number, outcome: PathScanOutcome): void {
+    this.pending[index]!.resolve(outcome)
+  }
+
+  reject (index: number, error: Error): void {
+    this.pending[index]!.reject(error)
+  }
+}

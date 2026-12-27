@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,7 +6,14 @@ import { Baritone } from '../../src/core/Baritone'
 import { baritone as defaultPlugin, createBaritonePlugin, getBaritone } from '../../src/mineflayer/plugin'
 import { asBot, createFakeBot, FakePathWorker, type FakeBot } from './fakeBot'
 import { PathWorkerClient } from '../../src/worker/pathWorkerClient'
-import { CachedWorld } from '../../src/cache/CachedWorld'
+import { CachedWorld, type CachedWorldPacker } from '../../src/cache/CachedWorld'
+import { PackerClient } from '../../src/worker/packerClient'
+import { ChunkPacker } from '../../src/cache/ChunkPacker'
+import { chunkToCacheMessage } from '../../src/worker/cacheSerialize'
+import { InlineChunkPacker } from '../../src/worker/inlinePacker'
+import type { CacheChunkMessage } from '../../src/worker/protocol'
+import type { DimensionInfo } from '../../src/cache/DimensionInfo'
+import type { Settings } from '../../src/api/Settings'
 import { BlockState } from '../../src/utils/BlockState'
 import { BlockPos } from '../../src/api/utils/BlockPos'
 import { CalculationContext } from '../../src/pathing/movement/CalculationContext'
@@ -20,12 +27,29 @@ const AIR_ID = BlockState.fromName('air').stateId
 let dirs: string[] = []
 let bots: FakeBot[] = []
 let restores: Array<() => void> = []
+let packerMocked = false
+let packerOverride: ((this: unknown, snapshot: ChunkSnapshot) => Promise<CacheChunkMessage>) | null = null
+
+/** Pack synchronously through the real ChunkPacker so plugin tests stay deterministic. */
+function ensureInlinePacker (): void {
+  if (packerMocked) return
+  packerMocked = true
+  const spy = vi.spyOn(PackerClient.prototype, 'pack').mockImplementation(function (this: unknown, snapshot: ChunkSnapshot): Promise<CacheChunkMessage> {
+    if (packerOverride !== null) return packerOverride.call(this, snapshot)
+    const client = this as unknown as { dimension: DimensionInfo; settings?: Settings }
+    const packed = ChunkPacker.packChunk(snapshot, client.dimension, client.settings)
+    return chunkToCacheMessage(packed) as unknown as Promise<CacheChunkMessage>
+  })
+  restores.push(() => { spy.mockRestore() })
+}
 
 afterEach(() => {
   for (const restore of restores) {
     restore()
   }
   restores = []
+  packerMocked = false
+  packerOverride = null
   for (const bot of bots) {
     if (bot.baritone !== undefined) {
       bot.emit('end', 'cleanup')
@@ -49,8 +73,9 @@ function track (bot: FakeBot): FakeBot {
   return bot
 }
 
-function invokePlugin (plugin: Plugin, bot: FakeBot): void {
-  plugin(asBot(bot), {} as never)
+function invokePlugin (plugin: Plugin, bot: FakeBot, botOptions: unknown = {}): void {
+  ensureInlinePacker()
+  plugin(asBot(bot), botOptions as never)
 }
 
 /** Intercept PathWorkerClient post methods so tests never spawn a real worker thread. */
@@ -209,7 +234,7 @@ describe('mineflayer plugin entry', () => {
     const dimension = { name: 'overworld' as const, logicalHeight: 384, minY: -64 }
     const cacheDir = join(dir, '127.0.0.1:25565', 'minecraft', 'overworld_384', 'cache')
     // Write a cached region to disk before the plugin opens the world.
-    const disk = new CachedWorld(cacheDir, dimension)
+    const disk = new CachedWorld(cacheDir, dimension, undefined, { packer: new InlineChunkPacker(dimension) })
     const states = new Uint16Array(256 * 384)
     states[((99 - -64) * 256) + 0] = STONE_ID
     disk.queueForPacking({ chunkX: 0, chunkZ: 0, minY: -64, height: 384, states })
@@ -238,6 +263,84 @@ describe('mineflayer plugin entry', () => {
     expect(worker.cacheChunks.length).toBeGreaterThan(beforeRepack)
   })
 
+  it('mirrors packed chunks into the path worker only after async packing and preserves unload shadow repacks', async () => {
+    const dir = tempDir()
+    const bot = track(createFakeBot({ loadedChunks: [] }))
+    // Avoid the shared inline-packer spy so this test drives deferred async packs explicitly.
+    invokePlugin(createBaritonePlugin({ dataDir: dir, logger: () => {} }), bot)
+    const baritone = getBaritone(asBot(bot))
+    const worker = new FakePathWorker()
+    baritone.pathWorker = worker as unknown as typeof baritone.pathWorker
+    const cache = baritone.getWorldProvider().getCurrentWorld()!.cache as CachedWorld
+    const dimension = baritone.getWorldProvider().getCurrentWorld()!.dimension
+    const pending: Array<{ snapshot: ChunkSnapshot; resolve: (message: CacheChunkMessage) => void }> = []
+    const packer: CachedWorldPacker = {
+      pack: snapshot => new Promise<CacheChunkMessage>(resolve => {
+        pending.push({ snapshot, resolve })
+      })
+    }
+    cache.setPacker(packer)
+
+    bot.addChunk(0, 0)
+    bot.emit('chunkColumnLoad', { x: 0, z: 0 })
+    expect(worker.chunks).toHaveLength(1)
+    expect(worker.cacheChunks).toHaveLength(0)
+    expect(cache.getCachedChunk(0, 0)).toBeNull()
+    expect(pending).toHaveLength(1)
+
+    // Unload before the first pack finishes must shadow-pack the latest snapshot and still notify.
+    bot.removeChunk(0, 0)
+    bot.emit('chunkColumnUnload', { x: 0, z: 0 })
+    expect(worker.unloaded).toEqual([[0, 0]])
+    expect(pending).toHaveLength(1)
+
+    pending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(pending[0]!.snapshot, dimension)))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(pending).toHaveLength(2)
+    expect(cache.getCachedChunk(0, 0)).not.toBeNull()
+    expect(worker.cacheChunks).toHaveLength(1)
+    pending[1]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(pending[1]!.snapshot, dimension)))
+    await cache.whenIdle()
+    expect(worker.cacheChunks).toHaveLength(2)
+    expect(worker.cacheChunks.at(-1)!.x).toBe(0)
+    expect(worker.cacheChunks.at(-1)!.z).toBe(0)
+    expect(cache.getCachedChunk(0, 0)).not.toBeNull()
+  })
+
+  it('keys real-mineflayer-shaped bots without bot.options from botOptions or the client socket', () => {
+    const dir1 = tempDir()
+    const bot1 = track(createFakeBot({ loadedChunks: [] }))
+    delete (bot1 as { options?: unknown }).options
+    bot1._client.socket = { remoteAddress: '127.0.0.1', remotePort: 41001 }
+    invokePlugin(createBaritonePlugin({ dataDir: dir1, logger: () => {} }), bot1)
+    const baritone1 = getBaritone(asBot(bot1))
+    expect(baritone1.getWorldProvider().getCurrentWorld()!.directory).toBe(
+      join(dir1, '127.0.0.1:41001', 'minecraft', 'overworld_384')
+    )
+
+    const dir2 = tempDir()
+    const bot2 = track(createFakeBot({ loadedChunks: [] }))
+    delete (bot2 as { options?: unknown }).options
+    bot2._client.socket = { remoteAddress: '10.9.8.7', remotePort: 1 }
+    invokePlugin(
+      createBaritonePlugin({ dataDir: dir2, logger: () => {} }),
+      bot2,
+      { host: '127.0.0.1', port: 42002, username: 'Player' }
+    )
+    const baritone2 = getBaritone(asBot(bot2))
+    expect(baritone2.getWorldProvider().getCurrentWorld()!.directory).toBe(
+      join(dir2, '127.0.0.1:42002', 'minecraft', 'overworld_384')
+    )
+
+    const dir3 = tempDir()
+    const bot3 = track(createFakeBot({ loadedChunks: [] }))
+    delete (bot3 as { options?: unknown }).options
+    invokePlugin(createBaritonePlugin({ dataDir: dir3, logger: () => {} }), bot3, { username: 'Player' })
+    expect(getBaritone(asBot(bot3)).getWorldProvider().getCurrentWorld()!.directory).toBe(
+      join(dir3, 'localhost:25565', 'minecraft', 'overworld_384')
+    )
+  })
+
   it('resets workers and cancels pathing when the dimension changes', () => {
     const dir = tempDir()
     const bot = track(createFakeBot({ loadedChunks: [] }))
@@ -254,6 +357,70 @@ describe('mineflayer plugin entry', () => {
     expect(baritone.getWorldProvider().getCurrentWorld()!.dimension.name).toBe('nether')
     expect(baritone.pathWorker).not.toBe(firstWorker)
     expect(firstWorker.terminated).toBe(1)
+  })
+
+  it('flushes pending packs before saving on dimension change and shutdown', async () => {
+    const dir = tempDir()
+    const pending: Array<{ snapshot: ChunkSnapshot; resolve: (message: CacheChunkMessage) => void }> = []
+    packerOverride = function (this: unknown, snapshot: ChunkSnapshot): Promise<CacheChunkMessage> {
+      return new Promise<CacheChunkMessage>(resolve => {
+        pending.push({ snapshot, resolve })
+      })
+    }
+    const bot = track(createFakeBot({ loadedChunks: [[0, 0]] }))
+    invokePlugin(createBaritonePlugin({ dataDir: dir, logger: () => {} }), bot)
+    const baritone = getBaritone(asBot(bot))
+    const oldWorld = baritone.getWorldProvider().getCurrentWorld()!
+    const oldCache = oldWorld.cache
+    const oldDimension = oldWorld.dimension
+    const regionFile = join(dir, '127.0.0.1:25565', 'minecraft', 'overworld_384', 'cache', 'r.0.0.bcr')
+    expect(pending).toHaveLength(1)
+    expect(existsSync(regionFile)).toBe(false)
+
+    bot.removeChunk(0, 0)
+    bot.game.dimension = 'the_nether'
+    bot.game.minY = 0
+    bot.game.height = 256
+    bot.emit('game')
+    expect(baritone.getWorldProvider().getCurrentWorld()!.dimension.name).toBe('nether')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(existsSync(regionFile)).toBe(false)
+
+    pending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(pending[0]!.snapshot, oldDimension)))
+    await oldCache.whenIdle()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(oldCache.getCachedChunk(0, 0)).not.toBeNull()
+    expect(existsSync(regionFile)).toBe(true)
+
+    // Shutdown path: a pending pack on the new world is flushed and saved before teardown.
+    const netherPending: Array<{ snapshot: ChunkSnapshot; resolve: (message: CacheChunkMessage) => void }> = []
+    packerOverride = function (snapshot: ChunkSnapshot): Promise<CacheChunkMessage> {
+      return new Promise<CacheChunkMessage>(resolve => {
+        netherPending.push({ snapshot, resolve })
+      })
+    }
+    const newWorld = baritone.getWorldProvider().getCurrentWorld()!
+    const newCache = newWorld.cache
+    const newDimension = newWorld.dimension
+    baritone.pathWorker = new FakePathWorker() as unknown as typeof baritone.pathWorker
+    const netherRegionFile = join(dir, '127.0.0.1:25565', 'minecraft', 'the_nether_128', 'cache', 'r.0.0.bcr')
+    ;(newCache as CachedWorld).setPacker({
+      pack: (snapshot: ChunkSnapshot) => new Promise<CacheChunkMessage>(resolve => {
+        netherPending.push({ snapshot, resolve })
+      })
+    })
+    bot.addChunk(0, 0)
+    bot.emit('chunkColumnLoad', { x: 0, z: 0 })
+    expect(netherPending).toHaveLength(1)
+    bot.emit('end', 'bye')
+    expect(existsSync(netherRegionFile)).toBe(false)
+    netherPending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(netherPending[0]!.snapshot, newDimension)))
+    await newCache.whenIdle()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(newCache.getCachedChunk(0, 0)).not.toBeNull()
+    expect(existsSync(netherRegionFile)).toBe(true)
   })
 
   it('updates world bounds dynamically after an overworld -> nether dimension switch', () => {

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { Vec3 } from 'vec3'
 import { Avoidance, isMobLike } from '../../src/utils/pathing/Avoidance'
 import { CachedWorld } from '../../src/cache/CachedWorld'
+import { InlineChunkPacker } from '../../src/worker/inlinePacker'
 import { OVERWORLD, worldHeight } from '../../src/cache/DimensionInfo'
 import type { ChunkSnapshot } from '../../src/utils/WorldView'
 import { BetterBlockPos } from '../../src/api/utils/BetterBlockPos'
@@ -238,7 +239,7 @@ describe('Avoidance', () => {
       settings.mobSpawnerAvoidanceCoefficient.value = 2
       settings.mobSpawnerAvoidanceRadius.value = 3
       settings.mobAvoidanceCoefficient.value = 1.0
-      const world = new CachedWorld(dir, OVERWORLD, settings)
+      const world = new CachedWorld(dir, OVERWORLD, settings, { packer: new InlineChunkPacker(OVERWORLD, settings) })
       const height = worldHeight(OVERWORLD)
       const snapshot: ChunkSnapshot = {
         chunkX: 0,

@@ -3,8 +3,10 @@
 // TS adaptations:
 // - BlockOptionalMeta turns Java's Block/selector overloads into one constructor; getToBlock
 //   accepts either a BlockOptionalMeta or a BlockDef.
-// - Upstream runs periodic rescans on Baritone.getExecutor(). The scan itself runs on the main
-//   thread in this port (design §6.4); queueMicrotask schedules it off the current tick.
+// - Upstream runs periodic rescans on Baritone.getExecutor(). In this port rescans run on the
+//   path worker's dedicated scan thread (PathWorkerClient.scan) when available; while a scan is
+//   in flight last known locations stay in use and newer requests coalesce. Without a pathWorker
+//   (before world init/tests) rescan falls back to main-thread MineProcess.searchWorld.
 // - Upstream checks baritone.bsi for the block above a chest; this prefers the tick BSI when the
 //   host exposes one and otherwise builds the equivalent BlockStateInterface on demand.
 // - containerMenu instanceof InventoryMenu becomes the containerId comparison used by
@@ -27,6 +29,8 @@ import { GoalRunAwayNoGoal } from '../api/pathing/goals/GoalRunAwayNoGoal'
 import { GoalTwoBlocks } from '../api/pathing/goals/GoalTwoBlocks'
 import { Input } from '../api/utils/input/Input'
 import { MineProcess } from './MineProcess'
+import { buildWorldScanRequest, preloadCachedWorldForScan, resolveScanWorker, type ScanWorkerLike } from '../worker/scanRequest'
+import type { PathScanOutcome, PathScanRequest } from '../worker/pathWorkerClient'
 import type { BlockPos } from '../api/utils/BlockPos'
 import type { BlockDef, BlockState } from '../utils/BlockState'
 import type { Goal } from '../api/pathing/goals/Goal'
@@ -45,6 +49,11 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
 
   private tickCount = 0
   private arrivalTickCount = 0
+
+  /** Cancels results from scans for a superseded/cancelled getToBlock target. */
+  private scanToken = 0
+  private scanInFlight = false
+  private pendingRescan: { token: number; known: BlockPos[]; context: CalculationContext } | null = null
 
   constructor (baritone: IBaritone) {
     super(baritone)
@@ -73,9 +82,15 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
       return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL)
     }
     if (this.knownLocations === null) {
-      this.rescan([], new GetToBlockCalculationContext(this.baritone, false))
+      if (!this.scanInFlight && this.pendingRescan === null) {
+        this.rescan([], new GetToBlockCalculationContext(this.baritone, false))
+      }
+      if (this.knownLocations === null) {
+        // Initial worker scan is still in flight; wait rather than cancelling or exploring.
+        return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE)
+      }
     }
-    const locations = this.knownLocations ?? []
+    const locations = this.knownLocations
     if (locations.length === 0) {
       if (this.baritone.settings().exploreForBlocks.value && !calcFailed) {
         const start = this.start ?? this.ctx.playerFeet()
@@ -173,6 +188,8 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
   }
 
   override onLostControl (): void {
+    this.scanToken++
+    this.pendingRescan = null
     this.gettingTo = null
     this.knownLocations = null
     this.start = null
@@ -194,12 +211,82 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
       return // cancelled before the executor got to us
     }
     const blacklistSnapshot = [...(this.blacklist ?? [])]
-    const positions = MineProcess.searchWorld(context, new BlockOptionalMetaLookup(target), 64, known, blacklistSnapshot, [])
-    if (this.gettingTo !== target) {
-      return // we're getting to something else now (or nothing), this answer is for the old one
+    const worker = resolveScanWorker(this.baritone)
+    if (worker === null) {
+      // Main-thread fallback when no path worker exists (before world init / tests).
+      const positions = MineProcess.searchWorld(context, new BlockOptionalMetaLookup(target), 64, known, blacklistSnapshot, [])
+      if (this.gettingTo !== target) {
+        return // we're getting to something else now (or nothing), this answer is for the old one
+      }
+      const currentBlacklist = this.blacklist ?? []
+      this.knownLocations = positions.filter(pos => !currentBlacklist.some(b => b.equals(pos)))
+      return
     }
-    const currentBlacklist = this.blacklist ?? []
-    this.knownLocations = positions.filter(pos => !currentBlacklist.some(b => b.equals(pos)))
+    const pending = { token: this.scanToken, known: [...known], context }
+    if (this.scanInFlight) {
+      // Coalesce re-requests while a scan is in flight; the latest runs after it completes.
+      this.pendingRescan = pending
+      return
+    }
+    this.dispatchScan(pending, target, blacklistSnapshot, worker)
+  }
+
+  private dispatchScan (
+    pending: { token: number; known: BlockPos[]; context: CalculationContext },
+    target: BlockOptionalMeta,
+    blacklistSnapshot: BlockPos[],
+    worker: ScanWorkerLike
+  ): void {
+    if (this.gettingTo !== target || pending.token !== this.scanToken) {
+      return
+    }
+    let request: PathScanRequest
+    try {
+      const filter = new BlockOptionalMetaLookup(target)
+      preloadCachedWorldForScan(this.baritone, filter)
+      request = buildWorldScanRequest(this.baritone, pending.context, {
+        filter,
+        max: 64,
+        alreadyKnown: pending.known,
+        blacklist: blacklistSnapshot,
+        dropped: [],
+        breakCostMultiplier: 1
+      })
+    } catch (error) {
+      console.error('GetToBlockProcess rescan failed: ' + String(error))
+      this.continuePendingScan()
+      return
+    }
+    this.scanInFlight = true
+    let scanPromise: Promise<PathScanOutcome>
+    try {
+      scanPromise = worker.scan(request)
+    } catch (error) {
+      console.error('GetToBlockProcess rescan failed: ' + String(error))
+      this.scanInFlight = false
+      this.continuePendingScan()
+      return
+    }
+    void scanPromise.then(outcome => {
+      if (this.gettingTo !== target || pending.token !== this.scanToken) {
+        return // we're getting to something else now (or nothing), this answer is for the old one
+      }
+      const currentBlacklist = this.blacklist ?? []
+      this.knownLocations = outcome.locations.filter(pos => !currentBlacklist.some(b => b.equals(pos)))
+    }).catch(error => {
+      console.error('GetToBlockProcess rescan failed: ' + String(error))
+    }).finally(() => {
+      this.scanInFlight = false
+      this.continuePendingScan()
+    })
+  }
+
+  private continuePendingScan (): void {
+    const next = this.pendingRescan
+    this.pendingRescan = null
+    if (next !== null && next.token === this.scanToken) {
+      this.rescan(next.known, next.context)
+    }
   }
 
   private createGoal (pos: BlockPos): Goal {

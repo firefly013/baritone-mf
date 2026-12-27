@@ -5,18 +5,19 @@
 //   ChunkSnapshot (Uint16Array state ids, layout ((y-minY)*256)+(z*16)+x) captured through
 //   the shared captureLoadedChunk helper: sections are visited in upstream order (sorted by
 //   distance from the player's section) and blocks in y/z/x loop order. Loaded all-air
-//   chunks are skipped like LevelChunk#isEmpty().
+//   chunks are skipped like LevelChunk#isEmpty(), and all-air sections are skipped per section
+//   like LevelChunkSection#hasOnlyAir().
 // - repack takes snapshots via the shared helper because ICachedWorld#queueForPacking accepts
 //   ChunkSnapshot rather than the Minecraft LevelChunk.
 
 import { BlockPos } from '../api/utils/BlockPos'
 import type { IWorldScanner, ChunkPos } from '../api/cache/IWorldScanner'
 import type { IPlayerContext } from '../api/utils/IPlayerContext'
-import type { BlockOptionalMetaLookup } from '../api/utils/BlockOptionalMetaLookup'
-import type { WorldLike } from '../api/utils/WorldLike'
 import type { ChunkSnapshot } from '../utils/WorldView'
+import type { WorldScanFilter } from './worldScannerHelpers'
 import {
   captureLoadedChunk,
+  isChunkSectionSnapshotEmpty,
   isChunkSnapshotEmpty,
   repackLoadedChunks
 } from './worldScannerHelpers'
@@ -42,7 +43,7 @@ export class WorldScanner implements IWorldScanner {
 
   scanChunkRadius (
     ctx: IPlayerContext,
-    filter: BlockOptionalMetaLookup,
+    filter: WorldScanFilter,
     max: number,
     yLevelThreshold: number,
     maxSearchRadius: number
@@ -115,7 +116,7 @@ export class WorldScanner implements IWorldScanner {
 
   scanChunk (
     ctx: IPlayerContext,
-    filter: BlockOptionalMetaLookup,
+    filter: WorldScanFilter,
     pos: ChunkPos,
     max: number,
     yLevelThreshold: number
@@ -166,7 +167,7 @@ function scanChunkInto (
   chunkX: number,
   chunkZ: number,
   minY: number,
-  filter: BlockOptionalMetaLookup,
+  filter: WorldScanFilter,
   result: BlockPos[],
   max: number,
   yLevelThreshold: number,
@@ -178,7 +179,7 @@ function scanChunkInto (
   for (const y0 of coordinateIterationOrder) {
     const yReal = y0 << 4
     const sectionBase = y0 * 4096
-    if (sectionBase >= states.length) {
+    if (sectionBase >= states.length || isChunkSectionSnapshotEmpty(snapshot, y0)) {
       continue
     }
     for (let yy = 0; yy < 16; yy++) {

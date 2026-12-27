@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { ChunkPacker } from '../../src/cache/ChunkPacker'
 import { chunkToCacheMessage } from '../../src/worker/cacheSerialize'
 import { MirrorCachedWorld, mirrorWorldData } from '../../src/worker/mirrorCachedWorld'
+import { WorldMirror } from '../../src/worker/worldMirror'
 import { BlockStateInterface } from '../../src/utils/BlockStateInterface'
 import { BlockState } from '../../src/utils/BlockState'
+import { BlockPos } from '../../src/api/utils/BlockPos'
 import type { DimensionInfo } from '../../src/cache/DimensionInfo'
 import type { ChunkSnapshot, LoadedChunkSource } from '../../src/utils/WorldView'
 
@@ -49,5 +51,34 @@ describe('worker cache mirror', () => {
     expect(bsi.worldContainsLoadedChunk(5, 5)).toBe(false)
     expect(bsi.isLoaded(5, 5)).toBe(true)
     expect(bsi.isLoaded(500, 500)).toBe(false)
+  })
+
+  it('exposes loaded chunk snapshots from WorldMirror for worker-side scanners', () => {
+    const mirror = new WorldMirror(-64, 384)
+    const states = new Uint16Array(256 * 384)
+    states[((64 - -64) * 256) + (5 * 16) + 5] = BlockState.fromName('diamond_ore').stateId
+    mirror.applyChunkLoad({ type: 'chunkLoad', chunkX: 0, chunkZ: 0, minY: -64, height: 384, states })
+    const snapshot = mirror.getChunk(0, 0)
+    expect(snapshot).not.toBeNull()
+    expect(snapshot!.states).toBe(states)
+    mirror.applyBlockUpdate({ type: 'blockUpdate', x: 5, y: 64, z: 5, stateId: BlockState.fromName('air').stateId })
+    expect(mirror.getState(5, 64, 5)?.isAir()).toBe(true)
+    expect(snapshot!.states[((64 - -64) * 256) + (5 * 16) + 5]).toBe(BlockState.fromName('air').stateId)
+    mirror.applyChunkUnload({ type: 'chunkUnload', chunkX: 0, chunkZ: 0 })
+    expect(mirror.getChunk(0, 0)).toBeNull()
+  })
+
+  it('iterates cached chunks in CachedRegion 32x32 grid order regardless of arrival order', () => {
+    const mirror = new MirrorCachedWorld(dim)
+    const chunk1: ChunkSnapshot = { chunkX: 1, chunkZ: 0, minY: -64, height: 384, states: new Uint16Array(256 * 384) }
+    setBlock(chunk1, 6, 64, 0, 'chest')
+    const chunk0: ChunkSnapshot = { chunkX: 0, chunkZ: 0, minY: -64, height: 384, states: new Uint16Array(256 * 384) }
+    setBlock(chunk0, 10, 64, 0, 'chest')
+    mirror.putChunk(chunkToCacheMessage(ChunkPacker.packChunk(chunk1, dim)))
+    mirror.putChunk(chunkToCacheMessage(ChunkPacker.packChunk(chunk0, dim)))
+    expect(mirror.getLocationsOf('chest', 64, 16, 0, 0)).toEqual([
+      new BlockPos(10, 64, 0),
+      new BlockPos(22, 64, 0)
+    ])
   })
 })

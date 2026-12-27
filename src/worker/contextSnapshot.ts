@@ -90,8 +90,10 @@ export function buildCalculationContextSnapshot (
     effects.push({ name, amplifier: effect?.getAmplifier() ?? 0 })
   }
 
+  const position = player.position()
   const playerSnapshot: WorkerPlayerSnapshot = {
     effects,
+    position: [position.x, position.y, position.z],
     attributes: {},
     inventory: {
       items: inventory.items.map(toItemSnapshot),

@@ -28,6 +28,8 @@ import type { Rotation } from '../../src/api/utils/Rotation'
 import type { IInputOverrideHandler } from '../../src/api/utils/IInputOverrideHandler'
 import type { ILookBehavior } from '../../src/api/behavior/ILookBehavior'
 import type { PathingCommand } from '../../src/api/process/PathingCommand'
+import type { PathScanOutcome, PathScanRequest } from '../../src/worker/pathWorkerClient'
+import type { ScanFilterEntry } from '../../src/worker/protocol'
 import { TestContext, TestPlayer, TestWorld, item } from '../pathing/movement/helpers'
 
 const AIR = BlockState.fromName('air')
@@ -174,6 +176,7 @@ interface HarnessOptions {
   entities?: EntityLike[]
   scanner?: IWorldScanner
   provideExecutor?: boolean
+  scanWorker?: { scan(request: PathScanRequest): Promise<PathScanOutcome> }
 }
 
 interface Harness {
@@ -265,6 +268,9 @@ function makeHarness (opts: HarnessOptions = {}): Harness {
     baritoneObject.getExecutor = () => ({
       execute: (task: () => void) => { tasks.push(task) }
     })
+  }
+  if (opts.scanWorker !== undefined) {
+    baritoneObject.pathWorker = opts.scanWorker
   }
   const baritone = baritoneObject as unknown as IBaritone
   const process = new MineProcess(baritone)
@@ -767,4 +773,162 @@ describe('MineProcess', () => {
     expect(third.goal).toBeInstanceOf(GoalRunAwayNoGoal)
     expect(h.tasks).toHaveLength(1)
   })
+
+  it('offloads rescans to the async worker and waits without cancelling while the initial scan is pending', async () => {
+    const world = new LoadedWorld().setLoaded(5, 64, 5, 'diamond_ore')
+    const worker = new FakeAsyncScanWorker()
+    const h = makeHarness({ world, scanWorker: worker })
+    h.settings.exploreForBlocks.value = false
+    h.process.mineByName('diamond_ore')
+    expect(worker.requests).toHaveLength(1)
+    const request = worker.requests[0]!
+    expect(request.max).toBe(h.settings.mineMaxOreLocationsCount.value)
+    expect(request.alreadyKnown).toEqual([])
+    expect(request.blacklist).toEqual([])
+    expect(request.dropped).toEqual([])
+    expect(request.breakCostMultiplier).toBeUndefined()
+    const filterEntry = (request.filter as ScanFilterEntry[])[0]!
+    expect(filterEntry.block).toBe('diamond_ore')
+    expect(filterEntry.stateIds).toContain(BlockState.fromName('diamond_ore').stateId)
+    expect(request.context.player.position).toEqual([0.5, 64, 0.5])
+
+    const waiting = h.process.onTick(false, true)!
+    expect(waiting.commandType).toBe(PathingCommandType.REQUEST_PAUSE)
+    expect(h.process.isActive()).toBe(true)
+
+    worker.resolve(0, { locations: [posOf(5, 64, 5)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    const cmd = h.process.onTick(false, true)!
+    expect(cmd.commandType).toBe(PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+    expectInGoal(cmd.goal, 5, 64, 5)
+  })
+
+  it('keeps last known locations while a rescan is in flight and coalesces pending re-requests', async () => {
+    const world = new LoadedWorld().setLoaded(2, 64, 2, 'diamond_ore')
+    const worker = new FakeAsyncScanWorker()
+    const h = makeHarness({ world, scanWorker: worker })
+    h.settings.mineGoalUpdateInterval.value = 1
+    h.process.mineByName('diamond_ore')
+    expect(worker.requests).toHaveLength(1)
+    worker.resolve(0, { locations: [posOf(2, 64, 2)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+
+    // First tick schedules a periodic rescan and still returns a goal from the last locations.
+    const first = h.process.onTick(false, true)!
+    expectInGoal(first.goal, 2, 64, 2)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(worker.requests).toHaveLength(2)
+    expect(worker.requests[1]!.alreadyKnown.map(p => [p.x, p.y, p.z])).toEqual([[2, 64, 2]])
+
+    // Further ticks while the rescan is pending coalesce into a single latest pending request.
+    const second = h.process.onTick(false, true)!
+    expectInGoal(second.goal, 2, 64, 2)
+    const third = h.process.onTick(false, true)!
+    expectInGoal(third.goal, 2, 64, 2)
+    expect(worker.requests).toHaveLength(2)
+
+    worker.resolve(1, { locations: [posOf(2, 64, 2), posOf(4, 64, 4)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(worker.requests).toHaveLength(3)
+    expect(worker.requests[2]!.alreadyKnown.map(p => [p.x, p.y, p.z])).toEqual([[2, 64, 2]])
+    worker.resolve(2, { locations: [posOf(4, 64, 4)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    // No lost re-request: only the two coalesced requests ran after the first scan.
+    expect(worker.requests).toHaveLength(3)
+    world.setLoaded(4, 64, 4, 'diamond_ore')
+    const cmd = h.process.onTick(false, true)!
+    expectInGoal(cmd.goal, 4, 64, 4)
+  })
+
+  it('ignores stale scan results after cancel and new mine requests, and appends remaining dropped items', async () => {
+    const world = new LoadedWorld().setLoaded(3, 64, 3, 'air')
+    const worker = new FakeAsyncScanWorker()
+    const h = makeHarness({
+      world,
+      scanWorker: worker,
+      entities: [itemEntity(posOf(3, 64, 3), item('diamond'))]
+    })
+    h.process.mineByName('diamond_ore')
+    expect(worker.requests[0]!.dropped).toEqual([{ x: 3, y: 64, z: 3 }])
+    h.process.cancel()
+    expect(h.process.isActive()).toBe(false)
+
+    h.process.mineByName('diamond_ore')
+    expect(worker.requests).toHaveLength(1)
+    worker.resolve(0, { locations: [posOf(5, 64, 5)], dropped: [posOf(3, 64, 3)] })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(h.process.isActive()).toBe(true)
+    expect(worker.requests).toHaveLength(2)
+    expect((worker.requests[1]!.filter as ScanFilterEntry[]).map(e => e.block)).toEqual(['diamond_ore'])
+
+    // The stale first result (5,64,5) was ignored; the second worker result's dropped remainder is appended.
+    worker.resolve(1, { locations: [], dropped: [posOf(3, 64, 3)] })
+    await new Promise(resolve => setImmediate(resolve))
+    const cmd = h.process.onTick(false, true)!
+    expect(cmd.commandType).toBe(PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+    expectInGoal(cmd.goal, 3, 64, 3)
+    expect(cmd.goal!.isInGoal(5, 64, 5)).toBe(false)
+  })
+
+  it('preloads tracked cached-world regions before dispatching the worker scan', async () => {
+    const worker = new FakeAsyncScanWorker()
+    const h = makeHarness({ scanWorker: worker })
+    h.cached.locations.set('chest', [posOf(25, 64, 25)])
+    h.process.mineByName('chest')
+    expect(h.cached.calls).toEqual([{
+      block: 'chest',
+      maximum: h.settings.maxCachedWorldScanCount.value,
+      centerX: 0,
+      centerZ: 0,
+      maxRegionDistanceSq: 2
+    }])
+    expect(worker.requests).toHaveLength(1)
+    expect((worker.requests[0]!.filter as ScanFilterEntry[]).map(e => e.block)).toEqual(['chest'])
+    worker.resolve(0, { locations: [posOf(25, 64, 25)], dropped: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(h.process.onTick(false, true)!.goal!.isInGoal(25, 64, 25)).toBe(true)
+  })
+
+  it('logs worker scan errors and recovers so later rescans still run', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const worker = new FakeAsyncScanWorker()
+      const h = makeHarness({ scanWorker: worker })
+      h.process.mineByName('diamond_ore')
+      worker.reject(0, new Error('scan boom'))
+      await new Promise(resolve => setImmediate(resolve))
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('MineProcess rescan failed: Error: scan boom'))
+      // Next mine request starts a fresh scan after the failed one settled.
+      h.process.mineByName('stone')
+      expect(worker.requests).toHaveLength(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })
+
+
+class FakeAsyncScanWorker {
+  readonly requests: PathScanRequest[] = []
+  private readonly pending: Array<{
+    resolve: (outcome: PathScanOutcome) => void
+    reject: (error: Error) => void
+  }> = []
+
+  scan (request: PathScanRequest): Promise<PathScanOutcome> {
+    this.requests.push(request)
+    return new Promise<PathScanOutcome>((resolve, reject) => {
+      this.pending.push({ resolve, reject })
+    })
+  }
+
+  resolve (index: number, outcome: PathScanOutcome): void {
+    this.pending[index]!.resolve(outcome)
+  }
+
+  reject (index: number, error: Error): void {
+    this.pending[index]!.reject(error)
+  }
+}
