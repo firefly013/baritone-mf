@@ -1,0 +1,195 @@
+// Drives Baritone's per-tick event pipeline from mineflayer's physicsTick.
+//
+// mineflayer emits physicsTick after physics.simulatePlayer(...).apply(bot) and before
+// updatePosition sends the tick's position/look packet. So inside this handler:
+//   - TickEvent(IN) refreshes the main-thread BlockStateInterface and dispatches behaviors
+//     (Look -> Pathing -> Inventory -> InputOverride -> Waypoint registration order), which
+//     updates forced inputs/controlState and the look target;
+//   - PlayerUpdateEvent(PRE) applies the look target to bot.entity (force-sent with this tick's
+//     packet), then PlayerUpdateEvent(POST) runs in process.nextTick after updatePosition to
+//     restore SERVER rotations / write smoothLook averages and clear the tick's target;
+//   - the BlockStateInterface is cleared at the end of the tick.
+//
+// The commands computed on tick N take effect in the physics simulation of tick N+1, while the
+// rotation packet goes out with tick N's updatePosition (the same ordering as upstream Baritone's
+// tick bridge).
+
+import { EventState } from '../api/event/events/type/EventState'
+import { PlayerUpdateEvent } from '../api/event/events/PlayerUpdateEvent'
+import { TickEvent, TickType } from '../api/event/events/TickEvent'
+import type { IEventBus } from '../api/event/listener/IEventBus'
+import type { IPathingControlManager } from '../api/pathing/calc/IPathingControlManager'
+import type { Settings } from '../api/Settings'
+import type { IPlayerContext } from '../api/utils/IPlayerContext'
+import type { Rotation } from '../api/utils/Rotation'
+import type { LookEntityOutput } from '../behavior/LookBehavior'
+import {
+  installPhysicsExtension,
+  type PhysicsBotLike,
+  type PhysicsExtension
+} from './physicsExtension'
+
+export interface TickDriverBaritoneLike {
+  getGameEventHandler(): IEventBus
+  getPlayerContext(): IPlayerContext
+  getPathingBehavior(): {
+    onTick?(event: TickEvent): void
+    isPathing?(): boolean
+  }
+  getLookBehavior(): {
+    updateTarget?(rotation: Rotation, blockInteract: boolean): void
+    getAimProcessor?(): unknown
+    attachPhysicsExtension?(output: LookEntityOutput | null): void
+  }
+  getInputOverrideHandler(): {
+    onTick?(event: TickEvent): void
+  }
+  getPathingControlManager(): IPathingControlManager & {
+    preTick?(): void
+    postTick?(): void
+  }
+  settings(): Settings
+  bsi?: unknown
+}
+
+export interface TickDriverBotLike extends PhysicsBotLike {
+  on?(event: string, listener: (...args: any[]) => void): unknown
+  removeListener?(event: string, listener: (...args: any[]) => void): unknown
+}
+
+export interface TickDriverHandle {
+  uninstall(): void
+}
+
+const installedDrivers = new WeakMap<object, TickDriverHandle>()
+
+export function installTickDriver (
+  baritone: TickDriverBaritoneLike,
+  bot: TickDriverBotLike
+): TickDriverHandle {
+  const existing = installedDrivers.get(baritone)
+  if (existing !== undefined) {
+    return existing
+  }
+
+  // 1. Install / configure the physics extension used for rotation steering, swimming state and
+  //    1.21.4 swim travel corrections. LookBehavior writes entity rotations through it.
+  const extension: PhysicsExtension = getOrInstallPhysicsExtension(bot)
+  extension.setAutoApply(false)
+  // MixinEntity.allowSwimStart: Baritone actively swimming pretends the eye is under water so the
+  // swim state latches at the surface immediately instead of waiting to sink.
+  extension.setAllowSwimStart(
+    () => baritone.settings().allowSwimming.value && baritone.getPathingBehavior().isPathing?.() === true
+  )
+  const lookBehavior = baritone.getLookBehavior()
+  lookBehavior.attachPhysicsExtension?.(extension)
+  const inputOverrideHandler = baritone.getInputOverrideHandler() as {
+    setBot?(bot: unknown): void
+  }
+  if (typeof inputOverrideHandler.setBot === 'function') {
+    inputOverrideHandler.setBot(bot)
+  }
+
+  const gameEventHandler = baritone.getGameEventHandler()
+  const controlManager = baritone.getPathingControlManager()
+
+  // 2. Guard PathingControlManager.preTick/postTick so they run exactly once per tick even if
+  //    the ported PathingBehavior.onTick (or a registered control-manager listener) calls them too.
+  let preTickDone = false
+  let postTickDone = false
+
+  const originalPreTick = typeof controlManager.preTick === 'function' ? controlManager.preTick.bind(controlManager) : null
+  const originalPostTick = typeof controlManager.postTick === 'function' ? controlManager.postTick.bind(controlManager) : null
+
+  const guardedPreTick = (): void => {
+    if (preTickDone || originalPreTick === null) {
+      return
+    }
+    preTickDone = true
+    originalPreTick()
+  }
+  const guardedPostTick = (): void => {
+    if (postTickDone || originalPostTick === null) {
+      return
+    }
+    postTickDone = true
+    originalPostTick()
+  }
+
+  const hadOwnPreTick = Object.prototype.hasOwnProperty.call(controlManager, 'preTick')
+  const hadOwnPostTick = Object.prototype.hasOwnProperty.call(controlManager, 'postTick')
+  const previousOwnPreTick = (controlManager as { preTick?: () => void }).preTick
+  const previousOwnPostTick = (controlManager as { postTick?: () => void }).postTick
+  if (originalPreTick !== null) {
+    ;(controlManager as { preTick?: () => void }).preTick = guardedPreTick
+  }
+  if (originalPostTick !== null) {
+    ;(controlManager as { postTick?: () => void }).postTick = guardedPostTick
+  }
+
+  let tickCount = 0
+
+  const onPhysicsTick = (): void => {
+    preTickDone = false
+    postTickDone = false
+
+    const tickEvent = new TickEvent(EventState.PRE, TickType.IN, tickCount++)
+
+    // Refresh BlockStateInterface + dispatch TickEvent(IN) to all registered listeners
+    // (GameEventHandler.onTick assigns baritone.bsi first, then calls every behavior's onTick).
+    guardedPreTick()
+    if (typeof gameEventHandler.onTick !== 'function') {
+      throw new Error('tickDriver requires a GameEventHandler with onTick')
+    }
+    gameEventHandler.onTick.call(gameEventHandler, tickEvent)
+    guardedPostTick()
+
+    // Look output: PRE applies the target rotation via bot.look(..., force=true) / injects the
+    // next simulation's movement target; POST is deferred with process.nextTick so it runs after
+    // mineflayer's updatePosition has sent this tick's position/look packet.
+    gameEventHandler.onPlayerUpdate?.call(gameEventHandler, new PlayerUpdateEvent(EventState.PRE))
+    process.nextTick(() => {
+      gameEventHandler.onPlayerUpdate?.call(gameEventHandler, new PlayerUpdateEvent(EventState.POST))
+    })
+
+    // End-of-tick TickEvent(OUT) equivalent: clear the BlockStateInterface. We deliberately do
+    // not dispatch TickEvent(OUT) here because upstream uses that event to cancel all pathing
+    // when the player/world disappears; emitting it every physics tick would cancel every path.
+    if ('bsi' in baritone) {
+      ;(baritone as { bsi?: unknown }).bsi = null
+    }
+  }
+
+  if (typeof bot.on === 'function') {
+    bot.on('physicsTick', onPhysicsTick)
+  }
+
+  const handle: TickDriverHandle = {
+    uninstall: (): void => {
+      if (typeof bot.removeListener === 'function') {
+        bot.removeListener('physicsTick', onPhysicsTick)
+      }
+      if (originalPreTick !== null) {
+        if (hadOwnPreTick) {
+          ;(controlManager as { preTick?: () => void }).preTick = previousOwnPreTick
+        } else {
+          delete (controlManager as { preTick?: () => void }).preTick
+        }
+      }
+      if (originalPostTick !== null) {
+        if (hadOwnPostTick) {
+          ;(controlManager as { postTick?: () => void }).postTick = previousOwnPostTick
+        } else {
+          delete (controlManager as { postTick?: () => void }).postTick
+        }
+      }
+      installedDrivers.delete(baritone)
+    }
+  }
+  installedDrivers.set(baritone, handle)
+  return handle
+}
+
+function getOrInstallPhysicsExtension (bot: TickDriverBotLike): PhysicsExtension {
+  return installPhysicsExtension(bot, null)
+}
