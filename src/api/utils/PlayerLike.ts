@@ -11,6 +11,10 @@ export interface ItemLike {
   readonly nbt?: unknown
   readonly enchantments?: readonly { name: string; level: number }[]
   isEmpty(): boolean
+  /** Damage taken (vanilla ItemStack#getDamageValue); 0 when the item has no durability. */
+  getDamageValue?(): number
+  /** Max durability (vanilla ItemStack#getMaxDamage); 0 when the item has no durability. */
+  getMaxDamage?(): number
 }
 
 export interface InventoryLike {

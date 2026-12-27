@@ -27,7 +27,9 @@ const EMPTY_ITEM: ItemLike = {
   name: 'air',
   count: 0,
   enchantments: [],
-  isEmpty: () => true
+  isEmpty: () => true,
+  getDamageValue: () => 0,
+  getMaxDamage: () => 0
 }
 
 interface RawItem {
@@ -36,6 +38,8 @@ interface RawItem {
   count: number
   nbt?: unknown
   enchants?: { name?: string | null; lvl?: number }[]
+  durabilityUsed?: number | null
+  maxDurability?: number | null
 }
 
 function toItemLike (raw: RawItem | null | undefined): ItemLike {
@@ -56,7 +60,9 @@ function toItemLike (raw: RawItem | null | undefined): ItemLike {
     count: raw.count,
     nbt: raw.nbt,
     enchantments,
-    isEmpty: () => raw.count <= 0
+    isEmpty: () => raw.count <= 0,
+    getDamageValue: () => raw.durabilityUsed ?? 0,
+    getMaxDamage: () => raw.maxDurability ?? 0
   }
 }
 
