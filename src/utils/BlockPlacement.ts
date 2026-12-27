@@ -261,7 +261,7 @@ function toBox (raw: number[]): Box | null {
 }
 
 /** Projects boxes touching the given face plane into a 2D tangent-plane rectangle. */
-function faceProjections (shapes: number[][], dir: Direction): Rect[] {
+function faceProjections (shapes: readonly number[][], dir: Direction): Rect[] {
   const projections: Rect[] = []
   for (const raw of shapes) {
     const box = toBox(raw)
@@ -353,6 +353,28 @@ function canSupportRigidBlock (world: WorldLike, pos: BlockPos): boolean {
 function canAttachTo (world: WorldLike, pos: BlockPos, dir: Direction, type: SupportType = 'full'): boolean {
   const supportPos = pos.relative(dir)
   return isFaceSturdyAt(world, supportPos, dir.getOpposite(), type)
+}
+
+/** Block.isFaceFull(shape, dir): the face-touching slice of the shape covers the whole face. */
+function isShapeFaceFull (shapes: readonly number[][], dir: Direction): boolean {
+  return rectCovered(faceProjections(shapes, dir), FULL_FACE)
+}
+
+/** Block.isFaceFull(state.getCollisionShape(...), dir). */
+function isCollisionFaceFull (state: BlockState, dir: Direction): boolean {
+  const shapes = state.getShapes()
+  return shapes.length > 0 && isShapeFaceFull(shapes, dir)
+}
+
+/**
+ * MultifaceBlock/VineBlock support check: Block.isFaceFull of either getBlockSupportShape or
+ * getCollisionShape (dop.a(level, dir, pos, state)).
+ */
+function isSupportOrCollisionFaceFull (state: BlockState, dir: Direction): boolean {
+  const support = supportShapes(state)
+  if (support.length > 0 && isShapeFaceFull(support, dir)) return true
+  const collision = state.getShapes()
+  return collision.length > 0 && isShapeFaceFull(collision, dir)
 }
 
 function isSolidRender (world: WorldLike, pos: BlockPos): boolean {
@@ -573,13 +595,128 @@ function stackIsBlockItemOfState (stack: ItemLike | null, state: BlockState): bo
   return block !== null && block.id === state.getBlock().id
 }
 
+/** Vanilla BlockBehaviour#canBeReplaced(BlockState, BlockPlaceContext) default implementation. */
+function defaultCanBeReplaced (state: BlockState, context: BlockPlaceContext): boolean {
+  if (!MovementHelper.canBeReplaced(state)) return false
+  const stack = context.getItemInHand()
+  return stack === null || stack.isEmpty() || !stackIsBlockItemOfState(stack, state)
+}
+
+const GROWING_PLANT_HEAD_BY_BODY: ReadonlyMap<string, string> = new Map([
+  ['cave_vines_plant', 'cave_vines'],
+  ['twisting_vines_plant', 'twisting_vines'],
+  ['weeping_vines_plant', 'weeping_vines']
+])
+
+function countVineFaces (state: BlockState): number {
+  let count = 0
+  for (const dir of Direction.values()) {
+    if (dir === Direction.DOWN) continue
+    if (state.hasProperty(dir.name) && state.getValue(dir.name) === true) count++
+  }
+  return count
+}
+
 /**
- * BlockState#canBeReplaced(BlockPlaceContext): replaceable tag and not placing the same item.
- * Builder placement targets are always replaceable blocks (air/water/plants), so the
- * block-specific Slab/SnowLayer/etc. context overrides do not change builder decisions.
+ * BlockStateBase#canBeReplaced(BlockPlaceContext) dispatch to the 1.21.4 block overrides:
+ * SlabBlock, SnowLayerBlock, PinkPetalsBlock, CandleBlock, SeaPickleBlock, TurtleEggBlock,
+ * ScaffoldingBlock, MultifaceBlock, VineBlock, PitcherCropBlock, GrowingPlantBodyBlock and the
+ * BlockBehaviour default (replaceable property + not placing the same item).
  */
 function blockCanBeReplacedWithContext (state: BlockState, context: BlockPlaceContext): boolean {
-  return MovementHelper.canBeReplaced(state) && !stackIsBlockItemOfState(context.getItemInHand(), state)
+  const name = state.getName()
+  const stack = context.getItemInHand()
+  const sameItem = stackIsBlockItemOfState(stack, state)
+  if (isSlabName(name)) {
+    // SlabBlock#canBeReplaced
+    const type = String(state.getValue('type') ?? 'bottom')
+    if (type === 'double' || !sameItem) return false
+    if (context.replacingClickedOnBlock()) {
+      const clickedTop = context.getClickLocation().y - context.getClickedPos().y > 0.5
+      const face = context.getClickedFace()
+      if (type === 'bottom') {
+        return face === Direction.UP || (clickedTop && face.getAxis().isHorizontal())
+      }
+      return face === Direction.DOWN || (!clickedTop && face.getAxis().isHorizontal())
+    }
+    return true
+  }
+  if (name === 'snow') {
+    // SnowLayerBlock#canBeReplaced
+    const layers = Number(state.getValue('layers') ?? 1)
+    if (sameItem && layers < 8) {
+      if (context.replacingClickedOnBlock()) {
+        return context.getClickedFace() === Direction.UP
+      }
+      return true
+    }
+    return layers === 1
+  }
+  if (name === 'pink_petals') {
+    // PinkPetalsBlock#canBeReplaced
+    const amount = Number(state.getValue('flower_amount') ?? 1)
+    if (!context.isSecondaryUseActive() && sameItem && amount < 4) return true
+    return defaultCanBeReplaced(state, context)
+  }
+  if (name === 'scaffolding') {
+    // ScaffoldingBlock#canBeReplaced: only another scaffolding item may replace it.
+    return sameItem
+  }
+  if (name === 'candle' || name.endsWith('_candle')) {
+    // CandleBlock#canBeReplaced
+    if (!context.isSecondaryUseActive() && sameItem &&
+      Number(state.getValue('candles') ?? 1) < 4) {
+      return true
+    }
+    return defaultCanBeReplaced(state, context)
+  }
+  if (name === 'sea_pickle') {
+    // SeaPickleBlock#canBeReplaced
+    if (!context.isSecondaryUseActive() && sameItem &&
+      Number(state.getValue('pickles') ?? 1) < 4) {
+      return true
+    }
+    return defaultCanBeReplaced(state, context)
+  }
+  if (name === 'turtle_egg') {
+    // TurtleEggBlock#canBeReplaced
+    if (!context.isSecondaryUseActive() && sameItem &&
+      Number(state.getValue('eggs') ?? 1) < 4) {
+      return true
+    }
+    return defaultCanBeReplaced(state, context)
+  }
+  if (name === 'glow_lichen' || name === 'sculk_vein') {
+    // MultifaceBlock#canBeReplaced: !holding the same item || any face direction is absent.
+    if (!sameItem) return true
+    for (const dir of Direction.values()) {
+      if (state.hasProperty(dir.name) && state.getValue(dir.name) !== true) return true
+    }
+    return false
+  }
+  if (name === 'vine') {
+    // VineBlock#canBeReplaced: an existing vine can be extended while some face is absent.
+    const existing = context.getLevel().getBlockState(context.getClickedPos())
+    if (existing.getBlock().name === 'vine') {
+      return countVineFaces(existing) < 5
+    }
+    return defaultCanBeReplaced(state, context)
+  }
+  if (name === 'pitcher_crop') {
+    // PitcherCropBlock#canBeReplaced always returns false.
+    return false
+  }
+  const headName = GROWING_PLANT_HEAD_BY_BODY.get(name)
+  if (headName !== undefined) {
+    // GrowingPlantBodyBlock#canBeReplaced
+    const superValue = defaultCanBeReplaced(state, context)
+    if (superValue && stack !== null && !stack.isEmpty() &&
+      blockForBlockItem(stack)?.name === headName) {
+      return false
+    }
+    return superValue
+  }
+  return defaultCanBeReplaced(state, context)
 }
 
 export class BlockPlaceContext {
@@ -604,6 +741,9 @@ export class BlockPlaceContext {
     this.itemStack = itemStack
     this.hitResult = hitResult
     this.relativePos = hitResult.getBlockPos().relative(hitResult.getDirection())
+    // BlockPlaceContext's replaceClicked field starts as true while it queries the clicked
+    // block's canBeReplaced(this), so getClickedPos() returns the clicked block inside that call.
+    this.replaceClicked = true
     this.replaceClicked = blockCanBeReplacedWithContext(world.getBlockState(hitResult.getBlockPos()), this)
   }
 
@@ -688,13 +828,20 @@ export class BlockPlaceContext {
 // Placement state helpers
 // ---------------------------------------------------------------------------
 
+function yawRotation (yRot: number): number {
+  // RotationSegment.convertToSegment(float): Math.round(f * (16 / 360)) & 15 (masked to 0..15).
+  return Math.floor(yRot * (16 / 360) + 0.5) & 15
+}
+
 function signRotation (yRot: number): number {
   // RotationSegment.convertToSegment(yRot + 180): Math.round(f * (16 / 360)) & 15
-  return Math.floor((yRot + 180) * (16 / 360) + 0.5) & 15
+  return yawRotation(yRot + 180)
 }
 
 function directionToRotation (dir: Direction): number {
-  // RotationSegment.convertToSegment(Direction) for horizontal directions.
+  // RotationSegment.convertToSegment(Direction): vertical directions map to 0; horizontal map
+  // their 2D data value shifted left by 2 (NORTH=8, EAST=12, SOUTH=0, WEST=4 per vanilla).
+  if (dir.getAxis().isVertical()) return 0
   return dir.get2DDataValue() << 2
 }
 
@@ -1006,6 +1153,35 @@ function paneConnectionState (name: string, context: BlockPlaceContext, sourceWa
   return withProps(name, props)
 }
 
+// WallBlock test shapes (WallBlock.java static VoxelShapes, normalized to 1/16 units):
+// NORTH_TEST, EAST_TEST, SOUTH_TEST, WEST_TEST and POST_TEST. A connected wall side is TALL
+// when the collision shape's DOWN face covers its side test shape.
+const WALL_TEST_SHAPES = {
+  north: [7 / 16, 0, 9 / 16, 9 / 16] as Rect,
+  east: [7 / 16, 7 / 16, 1, 9 / 16] as Rect,
+  south: [7 / 16, 7 / 16, 9 / 16, 1] as Rect,
+  west: [0, 7 / 16, 9 / 16, 9 / 16] as Rect,
+  post: [7 / 16, 7 / 16, 9 / 16, 9 / 16] as Rect
+}
+
+function isWallPostOverride (state: BlockState): boolean {
+  // BlockTags.WALL_POST_OVERRIDE = torches, #signs, #banners, #pressure_plates.
+  const name = state.getBlock().name
+  if (name === 'torch' || name === 'soul_torch' || name === 'redstone_torch') return true
+  if (name.endsWith('_sign') && !name.endsWith('_hanging_sign')) return true
+  if (name.endsWith('_banner')) return true
+  return name.endsWith('_pressure_plate')
+}
+
+function wallSideForConnection (
+  connected: boolean,
+  aboveFaceRects: readonly Rect[],
+  testRect: Rect
+): 'none' | 'low' | 'tall' {
+  if (!connected) return 'none'
+  return rectCovered(aboveFaceRects, testRect) ? 'tall' : 'low'
+}
+
 function wallConnectionState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
   const world = context.getLevel()
   const pos = context.getClickedPos()
@@ -1015,23 +1191,57 @@ function wallConnectionState (name: string, context: BlockPlaceContext, sourceWa
     const sturdy = isFaceSturdy(neighbor, dir.getOpposite(), 'full')
     const neighborName = neighbor.getBlock().name
     const gateConnect = isFenceGateName(neighborName) && connectsToDirection(neighbor, dir.getOpposite())
-    return (!isExceptionForConnection(neighbor) && sturdy) || isPaneName(neighborName) ||
-      gateConnect || isWallBlockName(neighborName)
+    // WallBlock#connectsTo: walls tag || (!isExceptionForConnection && sturdy) || panes/bars || gate.
+    return isWallBlockName(neighborName) || (!isExceptionForConnection(neighbor) && sturdy) ||
+      isPaneName(neighborName) || gateConnect
   }
-  const north = connect(Direction.NORTH)
-  const east = connect(Direction.EAST)
-  const south = connect(Direction.SOUTH)
-  const west = connect(Direction.WEST)
-  // Walls compute post shape (none/low/tall) from neighbours. Emit "low" for connected sides;
-  // full wall-height propagation requires neighbour updates we do not run client-side.
+  const northConnected = connect(Direction.NORTH)
+  const eastConnected = connect(Direction.EAST)
+  const southConnected = connect(Direction.SOUTH)
+  const westConnected = connect(Direction.WEST)
+
+  const abovePos = pos.above()
+  const above = world.getBlockState(abovePos)
+  const aboveFaceRects = faceProjections(above.getShapes(), Direction.DOWN)
+  const north = wallSideForConnection(northConnected, aboveFaceRects, WALL_TEST_SHAPES.north)
+  const east = wallSideForConnection(eastConnected, aboveFaceRects, WALL_TEST_SHAPES.east)
+  const south = wallSideForConnection(southConnected, aboveFaceRects, WALL_TEST_SHAPES.south)
+  const west = wallSideForConnection(westConnected, aboveFaceRects, WALL_TEST_SHAPES.west)
+
+  // WallBlock#shouldRaisePost
+  let up: boolean
+  if (isWallBlockName(above.getBlock().name) && above.getValue('up') === true) {
+    up = true
+  } else {
+    const northNone = north === 'none'
+    const southNone = south === 'none'
+    const eastNone = east === 'none'
+    const westNone = west === 'none'
+    if ((northNone && southNone && eastNone && westNone) ||
+      northNone !== southNone || westNone !== eastNone) {
+      up = true
+    } else if ((north === 'tall' && south === 'tall') ||
+      (east === 'tall' && west === 'tall')) {
+      up = false
+    } else {
+      up = isWallPostOverride(above) ||
+        rectCovered(aboveFaceRects, WALL_TEST_SHAPES.post)
+    }
+  }
+
   return withProps(name, {
-    up: true,
-    north: north ? 'low' : 'none',
-    east: east ? 'low' : 'none',
-    south: south ? 'low' : 'none',
-    west: west ? 'low' : 'none',
+    up,
+    north,
+    east,
+    south,
+    west,
     waterlogged: sourceWater
   })
+}
+
+function canAttachMultiface (world: WorldLike, pos: BlockPos, direction: Direction): boolean {
+  const neighbor = world.getBlockState(pos.relative(direction))
+  return isSupportOrCollisionFaceFull(neighbor, direction.getOpposite())
 }
 
 function multifaceState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState | null {
@@ -1040,15 +1250,14 @@ function multifaceState (name: string, context: BlockPlaceContext, sourceWater: 
   const existing = world.getBlockState(pos)
   const isExisting = existing.getBlock().name === name
   if (isExisting) {
-    // MultifaceBlock only adds a face when the clicked block is itself a multiface block.
+    // MultifaceBlock adds one missing face to an existing multiface block; waterlogged is kept.
     for (const direction of context.getNearestLookingDirections()) {
       const prop = direction.name
       if (!existing.hasProperty(prop) || existing.getValue(prop) === true) continue
-      if (canAttachTo(world, pos, direction)) {
+      if (canAttachMultiface(world, pos, direction)) {
         return withProps(name, {
           ...existing.getProperties(),
-          [prop]: true,
-          ...(existing.hasProperty('waterlogged') ? { waterlogged: sourceWater || existing.getValue('waterlogged') === true } : {})
+          [prop]: true
         })
       }
     }
@@ -1057,7 +1266,7 @@ function multifaceState (name: string, context: BlockPlaceContext, sourceWater: 
   for (const direction of context.getNearestLookingDirections()) {
     const prop = direction.name
     if (!defaultStateOf(name).hasProperty(prop)) continue
-    if (!canAttachTo(world, pos, direction)) continue
+    if (!canAttachMultiface(world, pos, direction)) continue
     return withProps(name, {
       [prop]: true,
       ...(defaultStateOf(name).hasProperty('waterlogged') ? { waterlogged: sourceWater } : {})
@@ -1066,37 +1275,37 @@ function multifaceState (name: string, context: BlockPlaceContext, sourceWater: 
   return null
 }
 
+function vineCanAttach (world: WorldLike, pos: BlockPos, direction: Direction): boolean {
+  if (direction === Direction.DOWN) return false
+  const neighbor = world.getBlockState(pos.relative(direction))
+  if (isSupportOrCollisionFaceFull(neighbor, direction.getOpposite())) return true
+  if (direction.getAxis() !== Direction.Axis.Y) {
+    const above = world.getBlockState(pos.above())
+    return above.getBlock().name === 'vine' && above.getValue(direction.name) === true
+  }
+  return false
+}
+
 function vineState (name: string, context: BlockPlaceContext): BlockState | null {
   const world = context.getLevel()
   const pos = context.getClickedPos()
   const existing = world.getBlockState(pos)
   const isExisting = existing.getBlock().name === name
+  const base = isExisting ? existing : defaultStateOf(name)
   for (const direction of context.getNearestLookingDirections()) {
     if (direction === Direction.DOWN) continue
     const prop = direction.name
     if (!defaultStateOf(name).hasProperty(prop)) continue
     const already = isExisting && existing.getValue(prop) === true
     if (already) continue
-    if (direction === Direction.UP) {
-      // vines can attach to the block above without face sturdy (supports below leaf-like)
-      const abovePos = pos.relative(direction)
-      const above = world.getBlockState(abovePos)
-      if (!above.isAir()) {
-        return withProps(name, {
-          ...(isExisting ? existing.getProperties() : {}),
-          [prop]: true
-        })
-      }
-      continue
-    }
-    if (canAttachTo(world, pos, direction)) {
+    if (vineCanAttach(world, pos, direction)) {
       return withProps(name, {
-        ...(isExisting ? existing.getProperties() : {}),
+        ...base.getProperties(),
         [prop]: true
       })
     }
   }
-  return isExisting ? existing : null
+  return isExisting ? base : null
 }
 
 function chestState (
@@ -1227,6 +1436,129 @@ function scaffoldingState (name: string, context: BlockPlaceContext, sourceWater
   })
 }
 
+function rotationSegmentDirection (rotation: number): Direction | null {
+  // RotationSegment.convertToDirection(int): 0=NORTH, 4=EAST, 8=SOUTH, 12=WEST.
+  switch (((rotation % 16) + 16) % 16) {
+    case 0: return Direction.NORTH
+    case 4: return Direction.EAST
+    case 8: return Direction.SOUTH
+    case 12: return Direction.WEST
+    default: return null
+  }
+}
+
+function isHangingSignName (name: string): boolean {
+  return name.endsWith('_hanging_sign')
+}
+
+/**
+ * WallHangingSignBlock#canPlace: one of the two blocks flanking the sign plank either is a
+ * WALL_HANGING_SIGNS block with a matching facing axis, or has a full support face toward the
+ * sign (SupportType.FULL).
+ */
+function wallHangingSignCanPlace (state: BlockState, world: WorldLike, pos: BlockPos): boolean {
+  const facing = Direction.byName(String(state.getValue('facing')))
+  if (facing === null) return false
+  const clockWise = facing.getClockWise()
+  const counterClockWise = facing.getCounterClockWise()
+  const attachTo = (neighborPos: BlockPos, face: Direction): boolean => {
+    const neighbor = world.getBlockState(neighborPos)
+    if (isWallHangingSignName(neighbor.getBlock().name)) {
+      const neighborFacing = Direction.byName(String(neighbor.getValue('facing')))
+      return neighborFacing !== null && neighborFacing.getAxis() === facing.getAxis()
+    }
+    return isFaceSturdy(neighbor, face, 'full')
+  }
+  return attachTo(pos.relative(clockWise), counterClockWise) ||
+    attachTo(pos.relative(counterClockWise), clockWise)
+}
+
+function hugeMushroomState (name: string, block: BlockDef, world: WorldLike, pos: BlockPos): BlockState {
+  const same = (neighborPos: BlockPos): boolean => {
+    const neighbor = world.getBlockState(neighborPos).getBlock()
+    return neighbor.id === block.id && neighbor.name === block.name
+  }
+  return withProps(name, {
+    down: !same(pos.below()),
+    up: !same(pos.above()),
+    north: !same(pos.north()),
+    south: !same(pos.south()),
+    east: !same(pos.east()),
+    west: !same(pos.west())
+  })
+}
+
+const HUGE_MUSHROOM_BLOCKS: ReadonlySet<string> = new Set([
+  'brown_mushroom_block', 'red_mushroom_block', 'mushroom_stem'
+])
+
+const PALE_OAK_LOGS: ReadonlySet<string> = new Set([
+  'pale_oak_log', 'pale_oak_wood', 'stripped_pale_oak_log', 'stripped_pale_oak_wood'
+])
+
+function creakingHeartState (name: string, context: BlockPlaceContext): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const axis = context.getClickedFace().getAxis()
+  const axisDirections = axis === Direction.Axis.X
+    ? [Direction.WEST, Direction.EAST]
+    : axis === Direction.Axis.Y
+      ? [Direction.DOWN, Direction.UP]
+      : [Direction.NORTH, Direction.SOUTH]
+  let active = true
+  for (const dir of axisDirections) {
+    const neighbor = world.getBlockState(pos.relative(dir))
+    if (PALE_OAK_LOGS.has(neighbor.getBlock().name) &&
+      String(neighbor.getValue('axis')) === axis.getName()) {
+      continue
+    }
+    active = false
+    break
+  }
+  return withProps(name, { axis: axis.getName(), active, natural: false })
+}
+
+function isPointedDripstoneWithDirection (state: BlockState, dir: Direction): boolean {
+  return state.getBlock().name === 'pointed_dripstone' &&
+    String(state.getValue('vertical_direction')) === dir.name
+}
+
+function isValidPointedDripstonePlacement (
+  world: WorldLike,
+  pos: BlockPos,
+  dir: Direction
+): boolean {
+  const supportPos = pos.relative(dir.getOpposite())
+  const support = world.getBlockState(supportPos)
+  return isFaceSturdy(support, dir, 'full') || isPointedDripstoneWithDirection(support, dir)
+}
+
+function calculateTipDirection (world: WorldLike, pos: BlockPos, dir: Direction): Direction | null {
+  if (isValidPointedDripstonePlacement(world, pos, dir)) return dir
+  const opposite = dir.getOpposite()
+  return isValidPointedDripstonePlacement(world, pos, opposite) ? opposite : null
+}
+
+function calculateDripstoneThickness (
+  world: WorldLike,
+  pos: BlockPos,
+  tipDirection: Direction,
+  isStart: boolean
+): string {
+  const opposite = tipDirection.getOpposite()
+  const front = world.getBlockState(pos.relative(tipDirection))
+  if (isPointedDripstoneWithDirection(front, opposite)) {
+    if (isStart || String(front.getValue('thickness')) === 'tip_merge') return 'tip_merge'
+    return 'tip'
+  }
+  if (!isPointedDripstoneWithDirection(front, tipDirection)) return 'tip'
+  const frontThickness = String(front.getValue('thickness'))
+  if (frontThickness === 'tip' || frontThickness === 'tip_merge') return 'frustum'
+  const back = world.getBlockState(pos.relative(opposite))
+  if (!isPointedDripstoneWithDirection(back, tipDirection)) return 'base'
+  return 'middle'
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -1279,19 +1611,33 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
         facing: direction.getOpposite().name,
         waterlogged: sourceWater
       })
-      if (wallAttachmentCanSurvive(state, world, pos)) return state
+      if (wallHangingSignCanPlace(state, world, pos)) return state
     }
     return null
   }
-  if (name.endsWith('_hanging_sign')) {
+  if (isHangingSignName(name)) {
     // CeilingHangingSignBlock
-    const abovePos = pos.above()
-    const above = world.getBlockState(abovePos)
+    const above = world.getBlockState(pos.above())
     const yaw = context.getRotation()
     const playerDir = context.getHorizontalDirection()
-    const attached = !isFaceSturdy(above, Direction.DOWN, 'full') || context.isSecondaryUseActive()
+    let attached = !isCollisionFaceFull(above, Direction.DOWN) || context.isSecondaryUseActive()
+    if (isHangingSignName(above.getBlock().name) && !context.isSecondaryUseActive()) {
+      // Chaining under another hanging sign: when its facing/rotation axis matches the player's
+      // horizontal axis, the new sign hangs from the existing sign rather than the ceiling.
+      if (above.hasProperty('facing')) {
+        const aboveFacing = Direction.byName(String(above.getValue('facing')))
+        if (aboveFacing !== null && aboveFacing.getAxis() === playerDir.getAxis()) {
+          attached = false
+        }
+      } else if (above.hasProperty('rotation')) {
+        const aboveDir = rotationSegmentDirection(Number(above.getValue('rotation') ?? 0))
+        if (aboveDir !== null && aboveDir.getAxis() === playerDir.getAxis()) {
+          attached = false
+        }
+      }
+    }
     const rotation = attached
-      ? signRotation(yaw + 180)
+      ? signRotation(yaw)
       : directionToRotation(playerDir.getOpposite())
     return withProps(name, { attached, rotation, waterlogged: sourceWater })
   }
@@ -1342,7 +1688,7 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
   }
   if (isSkullName(name)) {
     return withProps(name, {
-      rotation: signRotation(context.getRotation()),
+      rotation: yawRotation(context.getRotation()),
       powered: hasNeighborSignal(world, pos)
     })
   }
@@ -1422,8 +1768,20 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
   }
   if (name === 'furnace' || name === 'blast_furnace' || name === 'smoker' ||
     name === 'beehive' || name === 'bee_nest' || name === 'loom' || name === 'stonecutter' ||
-    name === 'chiseled_bookshelf' || name === 'vault' || name === 'lectern') {
+    name === 'chiseled_bookshelf' || name === 'vault') {
     return withProps(name, { facing: context.getHorizontalDirection().getOpposite().name })
+  }
+  if (name === 'lectern') {
+    // LecternBlock#getStateForPlacement sets has_book only when !level.isClientSide,
+    // player.canUseGameMasterBlocks() (abilities.instabuild && permission level >= 2), and the
+    // held stack's BLOCK_ENTITY_DATA custom data contains "Book". Baritone (and this port) predict
+    // placement on the client where isClientSide is true, so has_book is always false here; the
+    // server can still set it for an op in creative placing such a lectern item.
+    return withProps(name, {
+      facing: context.getHorizontalDirection().getOpposite().name,
+      powered: false,
+      has_book: false
+    })
   }
   if (name === 'decorated_pot') {
     return withProps(name, {
@@ -1452,14 +1810,17 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
   if (name === 'chain') {
     return withProps(name, { axis: clickedFace.getAxis().getName(), waterlogged: sourceWater })
   }
-  if (present.has('axis') && !name.includes('creaking_heart')) {
+  if (HUGE_MUSHROOM_BLOCKS.has(name)) {
+    return hugeMushroomState(name, block, world, pos)
+  }
+  if (name === 'creaking_heart') {
+    return creakingHeartState(name, context)
+  }
+  if (present.has('axis')) {
     return withProps(name, {
       axis: clickedFace.getAxis().getName(),
       ...(present.has('waterlogged') ? { waterlogged: sourceWater } : {})
     })
-  }
-  if (name === 'creaking_heart') {
-    return withProps(name, { axis: clickedFace.getAxis().getName() })
   }
   if (name === 'jigsaw') {
     const top = clickedFace.getAxis().isVertical()
@@ -1636,15 +1997,19 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
     return scaffoldingState(name, context, sourceWater)
   }
   if (name === 'pointed_dripstone') {
+    // PointedDripstoneBlock#getStateForPlacement
     const lookVertical = context.getNearestLookingVerticalDirection()
-    const verticalDir = lookVertical.getOpposite()
-    const dirName = verticalDir === Direction.UP ? 'up' : 'down'
-    const supportAbove = isFaceSturdy(world.getBlockState(pos.above()), Direction.DOWN, 'full')
-    const supportBelow = isFaceSturdy(world.getBlockState(pos.below()), Direction.UP, 'full')
-    if (!supportAbove && !supportBelow) return null
+    const tipDirection = calculateTipDirection(world, pos, lookVertical.getOpposite())
+    if (tipDirection === null) return null
+    const thickness = calculateDripstoneThickness(
+      world,
+      pos,
+      tipDirection,
+      !context.isSecondaryUseActive()
+    )
     return withProps(name, {
-      vertical_direction: dirName,
-      thickness: supportAbove && !supportBelow ? 'base' : 'tip',
+      vertical_direction: tipDirection.name,
+      thickness,
       waterlogged: sourceWater
     })
   }
@@ -1860,7 +2225,7 @@ export function canSurvive (state: BlockState, world: WorldLike, pos: BlockPos):
   }
   if (isWallHangingSignName(name)) {
     if (state.getValue('facing') === undefined) return true
-    return wallAttachmentCanSurvive(state, world, pos)
+    return wallHangingSignCanPlace(state, world, pos)
   }
   if (name.endsWith('_hanging_sign')) {
     return isFaceSturdy(above, Direction.DOWN, 'center')
@@ -1944,9 +2309,7 @@ export function canSurvive (state: BlockState, world: WorldLike, pos: BlockPos):
   if (name === 'pointed_dripstone') {
     const dirName = String(state.getValue('vertical_direction'))
     const dir = dirName === 'up' ? Direction.UP : Direction.DOWN
-    const supportPos = pos.relative(dir)
-    const support = world.getBlockState(supportPos)
-    return isFaceSturdy(support, dir.getOpposite(), 'full') || support.getBlock().name === 'pointed_dripstone'
+    return isValidPointedDripstonePlacement(world, pos, dir)
   }
   if (name === 'kelp') {
     const baseNames = new Set(['kelp', 'kelp_plant', 'seagrass', 'seagrass', 'tall_seagrass', 'sand', 'red_sand', 'gravel', 'clay', ...DIRT_TAG])

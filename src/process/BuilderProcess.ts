@@ -143,6 +143,248 @@ export class Placement {
 }
 
 /**
+ * Layer wrapper created by BuilderProcess#onTickInternal for buildInLayers. It masks
+ * inSchematic to the active layer while preserving the underlying schematic dimensions; the
+ * worker snapshot uses its y bounds to emit a compact layer-sized slice.
+ */
+class LayerSchematic implements ISchematic {
+  constructor (
+    readonly realSchematic: ISchematic,
+    readonly minYInclusive: number,
+    readonly maxYInclusive: number,
+    private readonly approxPlaceableProvider: () => BlockState[]
+  ) {}
+
+  desiredState (
+    x: number,
+    y: number,
+    z: number,
+    current: BlockState | null,
+    _approxPlaceable: BlockState[]
+  ): BlockState {
+    return this.realSchematic.desiredState(x, y, z, current, this.approxPlaceableProvider())
+  }
+
+  inSchematic (x: number, y: number, z: number, currentState: BlockState | null): boolean {
+    return x >= 0 && x < this.realSchematic.widthX() &&
+      y >= 0 && y < this.realSchematic.heightY() &&
+      z >= 0 && z < this.realSchematic.lengthZ() &&
+      y >= this.minYInclusive && y <= this.maxYInclusive &&
+      this.realSchematic.inSchematic(x, y, z, currentState)
+  }
+
+  reset (): void {
+    this.realSchematic.reset()
+  }
+
+  widthX (): number {
+    return this.realSchematic.widthX()
+  }
+
+  heightY (): number {
+    return this.realSchematic.heightY()
+  }
+
+  lengthZ (): number {
+    return this.realSchematic.lengthZ()
+  }
+
+  size (axis: Parameters<ISchematic['size']>[0]): number {
+    if (axis === Direction.Axis.X) return this.realSchematic.widthX()
+    if (axis === Direction.Axis.Y) return this.realSchematic.heightY()
+    if (axis === Direction.Axis.Z) return this.realSchematic.lengthZ()
+    throw new Error(`UnsupportedOperationException: ${String(axis)}`)
+  }
+}
+
+interface BuilderSnapshotRegion {
+  schematic: ISchematic
+  originX: number
+  originY: number
+  originZ: number
+  yStart: number
+  yCount: number
+  widthX: number
+  lengthZ: number
+  approxPlaceable: BlockState[]
+  approxSignature: string
+  skipSignature: string
+  /** Canonical desired-state grid (compact y slice); only replaced, never mutated after return. */
+  states: Int32Array
+  /** Last immutable snapshot array returned to callers; equals `states` after each change. */
+  materialized: Int32Array
+  pending: Map<string, { x: number, y: number, z: number, state: BlockState }>
+}
+
+interface BlockChangePairLike {
+  first(): BlockPos
+  second(): BlockState
+}
+
+interface BlockChangeEventLike {
+  getBlocks(): readonly BlockChangePairLike[]
+}
+
+/**
+ * Caches the worker BuilderContextSnapshot desired-state grid for the active schematic/origin/
+ * layer/approx-placeable configuration. World block changes are patched into the cached grid
+ * incrementally (each cell's inSchematic/desiredState depends only on its own world state), and
+ * chunk/world events clear the cache. Snapshot arrays are immutable to callers: a changed cell
+ * produces a fresh Int32Array so earlier snapshots remain frozen; unchanged requests reuse the
+ * same array.
+ */
+class BuilderSnapshotCache {
+  private enabled = false
+  private region: BuilderSnapshotRegion | null = null
+
+  enableEventTracking (): void {
+    this.enabled = true
+  }
+
+  isEnabled (): boolean {
+    return this.enabled
+  }
+
+  clear (): void {
+    this.region = null
+  }
+
+  recordBlockChanges (blocks: readonly BlockChangePairLike[]): void {
+    if (!this.enabled || this.region === null) return
+    const pending = this.region.pending
+    for (const pair of blocks) {
+      const pos = pair.first()
+      pending.set(`${pos.x},${pos.y},${pos.z}`, {
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        state: pair.second()
+      })
+    }
+  }
+
+  resolve (
+    schematic: ISchematic,
+    origin: Vec3i,
+    bsi: { get0(x: number, y: number, z: number): BlockState },
+    approxPlaceable: BlockState[],
+    skipSignature: string
+  ): BuilderSnapshotRegion {
+    const originX = origin.getX()
+    const originY = origin.getY()
+    const originZ = origin.getZ()
+    const widthX = schematic.widthX()
+    const lengthZ = schematic.lengthZ()
+    let yStart = 0
+    let yCount = schematic.heightY()
+    if (schematic instanceof LayerSchematic) {
+      const fullHeight = schematic.heightY()
+      const lo = Math.max(0, schematic.minYInclusive)
+      const hi = Math.min(fullHeight - 1, schematic.maxYInclusive)
+      if (lo <= hi) {
+        yStart = lo
+        yCount = hi - lo + 1
+      } else {
+        yStart = 0
+        yCount = 0
+      }
+    }
+    const approxSignature = approxPlaceable.map(state => state.stateId).join(',')
+    const existing = this.region
+    if (existing !== null &&
+      existing.schematic === schematic &&
+      existing.originX === originX &&
+      existing.originY === originY &&
+      existing.originZ === originZ &&
+      existing.yStart === yStart &&
+      existing.yCount === yCount &&
+      existing.widthX === widthX &&
+      existing.lengthZ === lengthZ &&
+      existing.approxSignature === approxSignature &&
+      existing.skipSignature === skipSignature) {
+      if (existing.pending.size > 0) {
+        this.applyPending(existing, bsi)
+      }
+      return existing
+    }
+
+    const states = new Int32Array(widthX * yCount * lengthZ).fill(-1)
+    const approx = [...approxPlaceable]
+    for (let y = 0; y < yCount; y++) {
+      const localY = yStart + y
+      for (let z = 0; z < lengthZ; z++) {
+        for (let x = 0; x < widthX; x++) {
+          const current = bsi.get0(originX + x, originY + localY, originZ + z)
+          if (!schematic.inSchematic(x, localY, z, current)) continue
+          const desired = schematic.desiredState(x, localY, z, current, approx)
+          states[(y * lengthZ + z) * widthX + x] = desired.stateId
+        }
+      }
+    }
+    const region: BuilderSnapshotRegion = {
+      schematic,
+      originX,
+      originY,
+      originZ,
+      yStart,
+      yCount,
+      widthX,
+      lengthZ,
+      approxPlaceable: approx,
+      approxSignature,
+      skipSignature,
+      states,
+      materialized: states,
+      pending: new Map()
+    }
+    this.region = region
+    return region
+  }
+
+  private applyPending (
+    region: BuilderSnapshotRegion,
+    bsi: { get0(x: number, y: number, z: number): BlockState }
+  ): void {
+    const updates: Array<[number, number]> = []
+    for (const change of region.pending.values()) {
+      const localX = change.x - region.originX
+      const localZ = change.z - region.originZ
+      const localY = change.y - region.originY - region.yStart
+      if (localX < 0 || localX >= region.widthX ||
+        localZ < 0 || localZ >= region.lengthZ ||
+        localY < 0 || localY >= region.yCount) {
+        continue
+      }
+      // Re-read the changed cell through the request-time BSI, matching a full rescan.
+      const current = bsi.get0(change.x, change.y, change.z)
+      const fullLocalY = region.yStart + localY
+      const index = (localY * region.lengthZ + localZ) * region.widthX + localX
+      let desiredId = -1
+      if (region.schematic.inSchematic(localX, fullLocalY, localZ, current)) {
+        desiredId = region.schematic.desiredState(
+          localX,
+          fullLocalY,
+          localZ,
+          current,
+          region.approxPlaceable
+        ).stateId
+      }
+      if (region.states[index] !== desiredId) {
+        updates.push([index, desiredId])
+      }
+    }
+    region.pending.clear()
+    if (updates.length === 0) return
+    const next = region.states.slice()
+    for (const [index, value] of updates) {
+      next[index] = value
+    }
+    region.states = next
+    region.materialized = next
+  }
+}
+
+/**
  * BuilderCalculationContext (BuilderProcess.BuilderCalculationContext upstream) extends the
  * pathing CalculationContext with builder-specific block placement/breaking costs.
  */
@@ -153,13 +395,17 @@ export class BuilderCalculationContext extends CalculationContext {
   private readonly originY: number
   private readonly originZ: number
   private readonly approxPlaceableProvider: () => BlockState[]
+  private readonly snapshotCache: BuilderSnapshotCache | null
+  private readonly skipSignatureProvider: () => string
 
   constructor (
     baritone: IBaritone,
     schematic: ISchematic,
     origin: Vec3i,
     placeable: BlockState[],
-    approxPlaceableProvider: () => BlockState[]
+    approxPlaceableProvider: () => BlockState[],
+    snapshotCache: BuilderSnapshotCache | null = null,
+    skipSignatureProvider: () => string = () => ''
   ) {
     super(baritone, true) // wew lad
     this.placeable = placeable
@@ -168,6 +414,8 @@ export class BuilderCalculationContext extends CalculationContext {
     this.originY = origin.getY()
     this.originZ = origin.getZ()
     this.approxPlaceableProvider = approxPlaceableProvider
+    this.snapshotCache = snapshotCache !== null && snapshotCache.isEnabled() ? snapshotCache : null
+    this.skipSignatureProvider = skipSignatureProvider
 
     this.jumpPenalty += 10
     this.backtrackCostFavoringCoefficient = 1
@@ -227,11 +475,32 @@ export class BuilderCalculationContext extends CalculationContext {
    * stores the desired state id for every schematic cell (or -1 when inSchematic is false).
    */
   snapshotBuilder (): BuilderContextSnapshot {
+    const approxPlaceable = this.approxPlaceableProvider()
+    if (this.snapshotCache !== null) {
+      const region = this.snapshotCache.resolve(
+        this.schematic,
+        new Vec3i(this.originX, this.originY, this.originZ),
+        this.bsi,
+        approxPlaceable,
+        this.skipSignatureProvider()
+      )
+      return {
+        origin: [region.originX, region.originY + region.yStart, region.originZ],
+        widthX: region.widthX,
+        heightY: region.yCount,
+        lengthZ: region.lengthZ,
+        schematicStates: region.materialized,
+        placeableStateIds: this.placeable.map(state => state.stateId),
+        placeBlockCost: this.placeBlockCost,
+        hasThrowaway: this.hasThrowaway,
+        breakCorrectBlockPenaltyMultiplier: this.settings.breakCorrectBlockPenaltyMultiplier.value,
+        placeIncorrectBlockPenaltyMultiplier: this.settings.placeIncorrectBlockPenaltyMultiplier.value
+      }
+    }
     const widthX = this.schematic.widthX()
     const heightY = this.schematic.heightY()
     const lengthZ = this.schematic.lengthZ()
     const schematicStates = new Int32Array(widthX * heightY * lengthZ).fill(-1)
-    const approxPlaceable = this.approxPlaceableProvider()
     for (let y = 0; y < heightY; y++) {
       for (let z = 0; z < lengthZ; z++) {
         for (let x = 0; x < widthX; x++) {
@@ -265,16 +534,45 @@ export class BuilderProcess extends BaritoneProcessHelper implements IBuilderPro
   private name: string | null = null
   private realSchematic: ISchematic | null = null
   private schematic: ISchematic | null = null
+  private layerSchematic: LayerSchematic | null = null
   private origin: Vec3i | null = null
   private ticks = 0
   private paused = false
   private layer = 0
   private numRepeats = 0
   private approxPlaceable: BlockState[] = []
+  private readonly snapshotCache = new BuilderSnapshotCache()
   public stopAtHeight = 0
 
   constructor (baritone: IBaritone) {
     super(baritone)
+    // Track world updates so the cached worker snapshot is patched incrementally (or cleared on
+    // chunk/world replacement). Without an event bus (minimal test harnesses) caching stays off
+    // and snapshotBuilder always scans the current world.
+    const host = baritone as unknown as {
+      getGameEventHandler?: () => {
+        registerEventListener?: (listener: {
+          onBlockChange?: (event: BlockChangeEventLike) => void
+          onChunkEvent?: () => void
+          onWorldEvent?: () => void
+        }) => void
+      } | null
+    }
+    const bus = typeof host.getGameEventHandler === 'function' ? host.getGameEventHandler() : null
+    if (bus !== null && bus !== undefined && typeof bus.registerEventListener === 'function') {
+      bus.registerEventListener({
+        onBlockChange: (event) => {
+          this.snapshotCache.recordBlockChanges(event.getBlocks())
+        },
+        onChunkEvent: () => {
+          this.snapshotCache.clear()
+        },
+        onWorldEvent: () => {
+          this.snapshotCache.clear()
+        }
+      })
+      this.snapshotCache.enableEventTracking()
+    }
   }
 
   build (name: string, schematic: ISchematic, origin: Vec3i): void
@@ -395,6 +693,8 @@ export class BuilderProcess extends BaritoneProcessHelper implements IBuilderPro
     this.numRepeats = 0
     this.observedCompleted = new Set()
     this.incorrectPositions = null
+    this.layerSchematic = null
+    this.snapshotCache.clear()
   }
 
   resume (): void {
@@ -693,37 +993,20 @@ export class BuilderProcess extends BaritoneProcessHelper implements IBuilderPro
         maxYInclusive = this.layer * settings.layerHeight.value - 1
         minYInclusive = 0
       }
-      const process = this
-      this.schematic = {
-        desiredState (x: number, y: number, z: number, current: BlockState | null, _approxPlaceable: BlockState[]): BlockState {
-          return realSchematic.desiredState(x, y, z, current, process.approxPlaceable)
-        },
-        inSchematic (x: number, y: number, z: number, currentState: BlockState | null): boolean {
-          return x >= 0 && x < realSchematic.widthX() &&
-            y >= 0 && y < realSchematic.heightY() &&
-            z >= 0 && z < realSchematic.lengthZ() &&
-            y >= minYInclusive && y <= maxYInclusive &&
-            realSchematic.inSchematic(x, y, z, currentState)
-        },
-        reset (): void {
-          realSchematic.reset()
-        },
-        widthX (): number {
-          return realSchematic.widthX()
-        },
-        heightY (): number {
-          return realSchematic.heightY()
-        },
-        lengthZ (): number {
-          return realSchematic.lengthZ()
-        },
-        size (axis: Parameters<ISchematic['size']>[0]): number {
-          if (axis === Direction.Axis.X) return realSchematic.widthX()
-          if (axis === Direction.Axis.Y) return realSchematic.heightY()
-          if (axis === Direction.Axis.Z) return realSchematic.lengthZ()
-          throw new Error(`UnsupportedOperationException: ${String(axis)}`)
-        }
+      if (
+        this.layerSchematic === null ||
+        this.layerSchematic.realSchematic !== realSchematic ||
+        this.layerSchematic.minYInclusive !== minYInclusive ||
+        this.layerSchematic.maxYInclusive !== maxYInclusive
+      ) {
+        this.layerSchematic = new LayerSchematic(
+          realSchematic,
+          minYInclusive,
+          maxYInclusive,
+          () => this.approxPlaceable
+        )
       }
+      this.schematic = this.layerSchematic
     }
     const schematic = this.schematic!
     const origin = this.origin!
@@ -732,7 +1015,9 @@ export class BuilderProcess extends BaritoneProcessHelper implements IBuilderPro
       schematic,
       origin,
       this.computeApproxPlaceable(9),
-      () => this.approxPlaceable
+      () => this.approxPlaceable,
+      this.snapshotCache,
+      () => this.baritone.settings().buildSkipBlocks.value.join('\u0000')
     )
     if (!this.recalc(bcc)) {
       if (settings.buildInLayers.value && this.layer * settings.layerHeight.value < this.stopAtHeight) {
@@ -1055,6 +1340,8 @@ export class BuilderProcess extends BaritoneProcessHelper implements IBuilderPro
     this.name = null
     this.schematic = null
     this.realSchematic = null
+    this.layerSchematic = null
+    this.snapshotCache.clear()
     this.layer = this.baritone.settings().startAtLayer.value
     this.numRepeats = 0
     this.paused = false
