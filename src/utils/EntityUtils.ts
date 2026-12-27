@@ -44,8 +44,8 @@ export function entityOnGround (entity: EntityLike): boolean {
 }
 
 /**
- * Vanilla Entity#blocksBuilding: true for living entities except ArmorStand (which clears it
- * as a marker entity). Adapters that cannot classify an entity fall back to true (conservative).
+ * Vanilla Entity#blocksBuilding: true for living entities; ArmorStand sets blocksBuilding =
+ * !isMarker(). Adapters that cannot classify an entity fall back to true (conservative).
  */
 export function entityBlocksBuilding (entity: EntityLike | PlayerLike): boolean {
   const isLiving = (entity as { isLiving?: () => boolean }).isLiving
@@ -54,7 +54,10 @@ export function entityBlocksBuilding (entity: EntityLike | PlayerLike): boolean 
   }
   const getType = (entity as { getType?: () => string }).getType
   if (typeof getType === 'function' && getType.call(entity) === 'minecraft:armor_stand') {
-    return false
+    // Vanilla ArmorStand sets blocksBuilding = !isMarker(): marker stands do not obstruct,
+    // regular armor stands do. Unknown marker state defaults to non-marker.
+    const isMarker = (entity as { isMarker?: () => boolean }).isMarker
+    return !(typeof isMarker === 'function' && isMarker.call(entity) === true)
   }
   return true
 }

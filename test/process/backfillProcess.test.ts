@@ -207,9 +207,13 @@ describe('BackfillProcess', () => {
     expect(makeProcess([new FakeEntity({ ...overlapping, living: true })]).toFillIn().length).toBe(0)
     // dropped item / projectile (non-living) does not obstruct
     expect(makeProcess([new FakeEntity({ ...overlapping, living: false })]).toFillIn()).toContain(pos)
+    // non-marker armor stand blocks building (ArmorStand blocksBuilding = !isMarker())
+    expect(makeProcess([
+      new FakeEntity({ ...overlapping, living: true, type: 'minecraft:armor_stand', marker: false })
+    ]).toFillIn().length).toBe(0)
     // marker armor stand clears blocksBuilding
     expect(makeProcess([
-      new FakeEntity({ ...overlapping, living: true, type: 'minecraft:armor_stand' })
+      new FakeEntity({ ...overlapping, living: true, type: 'minecraft:armor_stand', marker: true })
     ]).toFillIn()).toContain(pos)
   })
 

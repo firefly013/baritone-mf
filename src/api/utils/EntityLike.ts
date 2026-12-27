@@ -43,6 +43,8 @@ export interface EntityLike {
   /** ItemEntity#getItem; present on dropped item entities only (null otherwise). */
   getItem?(): ItemLike | null
   isSpectator?(): boolean
+  /** Vanilla ArmorStand#isMarker() (DATA_CLIENT_FLAGS bit 0x10): marker armor stands do not block building. */
+  isMarker?(): boolean
   /** Vanilla Entity#tickCount when the adapter tracks it. */
   getTickCount?(): number | null
   /**

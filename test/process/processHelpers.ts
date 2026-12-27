@@ -120,6 +120,7 @@ export interface FakeEntityOptions {
   bboxHeight?: number
   living?: boolean
   type?: string
+  marker?: boolean
 }
 
 export class FakeEntity implements EntityLike {
@@ -134,6 +135,7 @@ export class FakeEntity implements EntityLike {
   private readonly height: number
   readonly isLiving?: () => boolean
   readonly getType?: () => string
+  readonly isMarker?: () => boolean
 
   constructor (opts: FakeEntityOptions = {}) {
     this.position = new Vec3(opts.x ?? 0, opts.y ?? 64, opts.z ?? 0)
@@ -150,6 +152,9 @@ export class FakeEntity implements EntityLike {
     }
     if (opts.type !== undefined) {
       this.getType = () => opts.type!
+    }
+    if (opts.marker !== undefined) {
+      this.isMarker = () => opts.marker!
     }
   }
 

@@ -79,6 +79,24 @@ class MineflayerEntity implements EntityLike {
     return raw - 1
   }
 
+  isMarker (): boolean {
+    const keys = this.metadataKeys
+    if (keys === undefined) {
+      return false
+    }
+    const index = keys.indexOf('client_flags')
+    if (index < 0) {
+      return false
+    }
+    const metadata = this.entity.metadata
+    if (metadata === null || metadata === undefined) {
+      return false
+    }
+    const raw: unknown = Array.isArray(metadata) ? metadata[index] : metadata[index]
+    // ArmorStand DATA_CLIENT_FLAGS bit 0x10 is the marker flag.
+    return typeof raw === 'number' && (raw & 0x10) !== 0
+  }
+
   get position (): Vec3 {
     return this.entity.position ?? new Vec3(0, 0, 0)
   }
