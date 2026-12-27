@@ -66,12 +66,16 @@ const EMPTY_ITEM: ItemLike = {
 }
 
 function itemFromSnapshot (snapshot: ItemLikeSnapshot): ItemLike {
+  const damage = snapshot.damage
+  const maxDamage = snapshot.maxDamage
   return {
     type: snapshot.type,
     name: snapshot.name,
     count: snapshot.count,
     enchantments: snapshot.enchantments?.map(e => ({ name: e.name, level: e.level })) ?? [],
-    isEmpty: () => snapshot.count <= 0
+    isEmpty: () => snapshot.count <= 0,
+    ...(damage === undefined ? {} : { getDamageValue: () => damage }),
+    ...(maxDamage === undefined ? {} : { getMaxDamage: () => maxDamage })
   }
 }
 

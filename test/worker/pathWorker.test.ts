@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { handleSearchRequest } from '../../src/worker/pathWorker'
 import { GoalBlock } from '../../src/api/pathing/goals/GoalBlock'
+import { Settings } from '../../src/api/Settings'
 import { Moves } from '../../src/pathing/movement/Moves'
 import type { SearchProgressMessage } from '../../src/worker/protocol'
 import {
   AIR_ID,
   FLOOR_Y,
   STONE_ID,
+  emptyPlayerSnapshot,
   loadFlatChunks,
   makeContextSnapshot,
   makeSearchMessage,
@@ -155,6 +157,54 @@ describe('handleSearchRequest', () => {
     )
     expect(withBlocks.status).toBe('success')
     expect(withBlocks.positions?.at(-1)).toEqual([2, 64, 0])
+  })
+
+  it('skips a nearly broken tool when itemSaver is enabled via snapshot durability', () => {
+    const corridor = (x: number, y: number, z: number): number | null => {
+      if (x < 0 || x > 2 || z < -1 || z > 1) return null
+      if (y === FLOOR_Y) return STONE_ID
+      if (y === 66) return STONE_ID
+      if (y === 64 || y === 65) {
+        if (z === -1 || z === 1) return STONE_ID
+        if (x === 1 && z === 0) return STONE_ID
+      }
+      return null
+    }
+    const state = makeWorkerState([[0, 0]], corridor)
+
+    const searchWithTool = (damage: number, itemSaver: boolean) => {
+      const settings = new Settings()
+      settings.itemSaver.value = itemSaver
+      const player = emptyPlayerSnapshot()
+      player.inventory.items[0] = {
+        type: 1,
+        name: 'diamond_pickaxe',
+        count: 1,
+        damage,
+        maxDamage: 1561
+      }
+      return handleSearchRequest(
+        makeSearchMessage(1, [0, 64, 0], new GoalBlock(2, 64, 0), {
+          context: makeContextSnapshot(settings, player)
+        }),
+        state
+      )
+    }
+    const totalCost = (result: ReturnType<typeof handleSearchRequest>): number =>
+      result.steps?.reduce((sum, step) => sum + step.cost, 0) ?? 0
+
+    const wornUnsaved = searchWithTool(1555, false)
+    const wornSaved = searchWithTool(1555, true)
+    const freshSaved = searchWithTool(0, true)
+
+    expect(wornUnsaved.status).toBe('success')
+    expect(wornSaved.status).toBe('success')
+    expect(freshSaved.status).toBe('success')
+    const unsavedCost = totalCost(wornUnsaved)
+    const savedCost = totalCost(wornSaved)
+    const freshCost = totalCost(freshSaved)
+    expect(savedCost).toBeGreaterThan(unsavedCost * 2)
+    expect(freshCost).toBeCloseTo(unsavedCost, 5)
   })
 
   it('returns an exception result for an unknown goal payload', () => {

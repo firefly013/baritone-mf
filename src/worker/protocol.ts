@@ -14,6 +14,10 @@ export interface ItemLikeSnapshot {
   name: string
   count: number
   enchantments?: { name: string; level: number }[]
+  /** Damage taken (vanilla ItemStack#getDamageValue) when the item exposes durability. */
+  damage?: number
+  /** Max durability (vanilla ItemStack#getMaxDamage) when the item exposes durability. */
+  maxDamage?: number
 }
 
 export interface WorkerPlayerSnapshot {

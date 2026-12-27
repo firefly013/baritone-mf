@@ -112,6 +112,7 @@ export class PathWorkerClient {
     })
     worker.on('error', (error: Error) => {
       if (this.worker === worker) {
+        this.worker = null
         this.failActive(error)
       }
     })

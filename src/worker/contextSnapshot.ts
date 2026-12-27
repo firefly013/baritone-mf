@@ -29,6 +29,14 @@ function toItemSnapshot (item: ItemLike): ItemLikeSnapshot {
   if (item.enchantments !== undefined && item.enchantments.length > 0) {
     snapshot.enchantments = item.enchantments.map(e => ({ name: e.name, level: e.level }))
   }
+  const damage = item.getDamageValue?.()
+  if (damage !== undefined) {
+    snapshot.damage = damage
+  }
+  const maxDamage = item.getMaxDamage?.()
+  if (maxDamage !== undefined) {
+    snapshot.maxDamage = maxDamage
+  }
   return snapshot
 }
 

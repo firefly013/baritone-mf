@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { buildCalculationContextSnapshot } from '../../src/worker/contextSnapshot'
 import { applySettingsSnapshot } from '../../src/worker/settingsSnapshot'
 import { Settings } from '../../src/api/Settings'
+import type { ItemLike } from '../../src/api/utils/PlayerLike'
 import {
   EMPTY_ITEM,
   TestContext,
@@ -86,5 +87,41 @@ describe('buildCalculationContextSnapshot', () => {
     applySettingsSnapshot(copy, snapshot.settings)
     expect(copy.allowParkour.value).toBe(true)
     expect(copy.costHeuristic.value).toBeCloseTo(4.2)
+  })
+
+  it('captures item durability from getDamageValue/getMaxDamage', () => {
+    const wornPickaxe: ItemLike = {
+      ...item('diamond_pickaxe', 1),
+      getDamageValue: () => 1555,
+      getMaxDamage: () => 1561
+    }
+    const wornBoots: ItemLike = {
+      ...item('diamond_boots', 1),
+      getDamageValue: () => 3,
+      getMaxDamage: () => 429
+    }
+    const player = new TestPlayer({
+      items: [wornPickaxe],
+      equipment: { feet: wornBoots }
+    })
+    const ctx = new TestContext({
+      player,
+      worldData: fakeWorldData({ dimension: { name: 'overworld', logicalHeight: 384, minY: -64 } })
+    })
+    const snapshot = buildCalculationContextSnapshot(makeTestBaritone(ctx), { minX: -1, maxX: 1, minZ: -1, maxZ: 1 })
+
+    expect(snapshot.player.inventory.items[0]).toMatchObject({
+      name: 'diamond_pickaxe',
+      damage: 1555,
+      maxDamage: 1561
+    })
+    expect(snapshot.player.equipment?.feet).toMatchObject({
+      name: 'diamond_boots',
+      damage: 3,
+      maxDamage: 429
+    })
+    // Items without durability accessors omit the durability fields.
+    expect('damage' in snapshot.player.inventory.items[1]!).toBe(false)
+    expect('maxDamage' in snapshot.player.inventory.items[1]!).toBe(false)
   })
 })

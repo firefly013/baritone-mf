@@ -6,20 +6,40 @@ import { BlockPos } from '../../utils/BlockPos'
 import { Settings } from '../../Settings'
 import type { Goal, GoalJSON } from './Goal'
 
-const codecs = new Map<string, (json: GoalJSON) => Goal>()
+// A Symbol.for-backed map keeps codec registrations shared between module copies in the
+// same thread. The built worker bundle carries its own goalSupport instance while a user's
+// workerSetupModule may import the main package entry (another copy); without a shared
+// registry, registerGoalCodec calls from the setup module would never reach the worker's
+// goalFromJSON.
+const CODECS_KEY = Symbol.for('baritone-mf.goalCodecs')
+type GoalCodec = (json: GoalJSON) => Goal
 
-export function registerGoalCodec (type: string, fromJSON: (json: GoalJSON) => Goal): void {
+function goalCodecs (): Map<string, GoalCodec> {
+  const host = globalThis as unknown as Record<symbol, unknown>
+  const existing = host[CODECS_KEY]
+  if (existing instanceof Map) {
+    return existing as Map<string, GoalCodec>
+  }
+  if (existing !== undefined) {
+    throw new Error('Global goal codec registry is not a Map')
+  }
+  const codecs = new Map<string, GoalCodec>()
+  host[CODECS_KEY] = codecs
+  return codecs
+}
+
+export function registerGoalCodec (type: string, fromJSON: GoalCodec): void {
   if (typeof type !== 'string' || type.length === 0) {
     throw new Error('Goal codec type must be a non-empty string')
   }
-  codecs.set(type, fromJSON)
+  goalCodecs().set(type, fromJSON)
 }
 
 export function goalFromJSON (json: GoalJSON): Goal {
   if (json === null || typeof json !== 'object' || Array.isArray(json) || typeof json.type !== 'string') {
     throw new Error('Invalid goal JSON: expected an object with a string type')
   }
-  const codec = codecs.get(json.type)
+  const codec = goalCodecs().get(json.type)
   if (codec === undefined) {
     throw new Error(`Unknown goal type: ${json.type}`)
   }

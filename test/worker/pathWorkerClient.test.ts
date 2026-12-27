@@ -306,6 +306,30 @@ describe('PathWorkerClient', () => {
     await exitClient.terminate()
   })
 
+  it('creates a fresh worker after a worker error', async () => {
+    const state = makeWorkerState(ROOM_CHUNKS)
+    const first = makeFakeWorker(state, { runSearch: false })
+    const second = makeFakeWorker(state)
+    let created = 0
+    const client = new PathWorkerClient({
+      minY: FLAT_MIN_Y,
+      height: FLAT_HEIGHT,
+      dimension: FLAT_DIMENSION,
+      createWorker: () => {
+        created++
+        return created === 1 ? first.worker : second.worker
+      }
+    })
+    const pending = client.search(request(new GoalBlock(3, 64, 0)))
+    first.emitEvent('error', new Error('worker crashed'))
+    await expect(pending).rejects.toThrow('worker crashed')
+
+    const outcome = await client.search(request(new GoalBlock(3, 64, 0)))
+    expect(outcome.status).toBe('success')
+    expect(created).toBe(2)
+    await client.terminate()
+  })
+
   it('rejects a pending search and terminates the worker', async () => {
     const fake = makeFakeWorker(makeWorkerState(ROOM_CHUNKS), { runSearch: false })
     const client = makeClient(fake)
