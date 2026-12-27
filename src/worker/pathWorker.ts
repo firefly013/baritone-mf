@@ -221,6 +221,7 @@ class WorkerWorld implements WorldLike {
 }
 
 class WorkerPlayerController implements IPlayerController {
+  setDestroyDelay (_delay: number): void {}
   private readonly settings: Settings
 
   constructor (settings: Settings) {
