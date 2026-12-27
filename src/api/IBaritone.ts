@@ -12,6 +12,7 @@ import type { IPathingControlManager } from './pathing/calc/IPathingControlManag
 import type { ICustomGoalProcess } from './process/ICustomGoalProcess'
 import type { IEventBus } from './event/listener/IEventBus'
 import type { Settings } from './Settings'
+import type { Goal } from './pathing/goals/Goal'
 
 export interface IBaritone {
   getPathingBehavior(): IPathingBehavior
@@ -24,4 +25,10 @@ export interface IBaritone {
   getGameEventHandler(): IEventBus
   /** Per-bot settings (upstream's static Baritone.settings()). */
   settings(): Settings
+  /** Logging hooks replacing upstream Helper's static chat/console logging. */
+  logDirect(message: string): void
+  logNotification(message: string, error?: boolean): void
+  logDebug(message: string): void
+  /** Phase 4 adds the full IElytraProcess; the CustomGoalProcess hook is optional until then. */
+  getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
 }

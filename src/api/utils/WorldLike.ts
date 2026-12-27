@@ -20,4 +20,6 @@ export interface WorldLike extends LoadedChunkSource {
   isLoaded(x: number, z: number): boolean
   clip(start: Vec3, end: Vec3, options: ClipOptions): HitResult
   getWorldBorder?(): WorldBorderLike
+  /** Disconnect from the server (used by disconnectOnArrival). */
+  disconnect?(): void
 }

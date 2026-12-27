@@ -6,6 +6,7 @@ import type { IPath } from '../pathing/calc/IPath'
 import type { IPathExecutor } from '../pathing/path/IPathExecutor'
 import type { IPathFinder } from '../pathing/calc/IPathFinder'
 import type { IBehavior } from './IBehavior'
+import type { BetterBlockPos } from '../utils/BetterBlockPos'
 
 /**
  * Abstract class (not interface) so the upstream default methods exist with the same names.
@@ -44,4 +45,11 @@ export abstract class IPathingBehavior extends AbstractGameEventListener impleme
   abstract getCurrent(): IPathExecutor | null
 
   abstract getNext(): IPathExecutor | null
+
+  /**
+   * Starting block of the current path (see PathingBehavior#pathStart). On the concrete
+   * upstream class rather than IPathingBehavior, but processes call it through
+   * IBaritone#getPathingBehavior().
+   */
+  abstract pathStart(): BetterBlockPos
 }
