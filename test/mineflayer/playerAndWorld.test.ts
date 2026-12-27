@@ -86,6 +86,16 @@ describe('MineflayerPlayer', () => {
     expect(player.isSwimming()).toBe(true)
   })
 
+  it('prefers physics-extension pose/fluid fields when present', () => {
+    const bot = makeBot({ entity: { eyeHeight: 1.27, width: 0.6, height: 1.5, fluidHeight: { water: 0.75, lava: 0 } } })
+    const player = new MineflayerPlayer(bot)
+    expect(player.getEyeHeight()).toBeCloseTo(1.27)
+    expect(player.getEyeHeight('crouching')).toBeCloseTo(1.27)
+    expect(player.getBoundingBox().maxY - player.getBoundingBox().minY).toBeCloseTo(1.5)
+    expect(player.getFluidHeight('water')).toBeCloseTo(0.75)
+    expect(player.getFluidHeight('lava')).toBe(0)
+  })
+
   it('maps air supply from mineflayer oxygenLevel units back to ticks', () => {
     const bot = makeBot()
     const player = new MineflayerPlayer(bot)

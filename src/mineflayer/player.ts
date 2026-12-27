@@ -230,6 +230,10 @@ export class MineflayerPlayer implements PlayerLike {
   getEyeHeight (pose?: string): number {
     if (pose === 'crouching') return 1.27
     if (pose === 'swimming') return 0.4
+    // The physics extension maintains bot.entity.eyeHeight from the current pose; use it when
+    // present, otherwise fall back to the vanilla pose values.
+    const entityEyeHeight = this.entity().eyeHeight
+    if (typeof entityEyeHeight === 'number') return entityEyeHeight
     if (this.isSwimming()) return 0.4
     if (this.isCrouching()) return 1.27
     return 1.62
@@ -300,13 +304,19 @@ export class MineflayerPlayer implements PlayerLike {
 
   getBoundingBox (): AABB {
     const pos = this.bot.entity.position
-    const halfWidth = 0.3 // player width 0.6
+    const halfWidth = (this.entity().width ?? 0.6) / 2
     const height = this.entity().height ?? 1.8
     return new AABB(pos.x - halfWidth, pos.y, pos.z - halfWidth, pos.x + halfWidth, pos.y + height, pos.z + halfWidth)
   }
 
   getFluidHeight (fluid: string): number {
     if (fluid !== 'water' && fluid !== 'lava') return 0
+    // The physics extension (installed at plugin load) maintains vanilla-accurate fluid heights.
+    const extensionHeights = this.entity().fluidHeight as { water?: number; lava?: number } | undefined
+    if (extensionHeights !== undefined) {
+      const value = fluid === 'water' ? extensionHeights.water : extensionHeights.lava
+      if (typeof value === 'number') return value
+    }
     const box = this.getBoundingBox()
     const minX = Math.floor(box.minX)
     const maxX = Math.ceil(box.maxX)
