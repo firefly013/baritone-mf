@@ -40,8 +40,7 @@ export class VecUtils {
       pos = new BlockPos(pos.getX(), pos.getY(), pos.getZ())
     }
     const state = world.getBlockState(pos)
-    // Vanilla BlockState#getShape (outline shape) defines ray targets, not collision shape.
-    const shape = state.getOutlineShapes()
+    const shape = state.getShapes()
     if (shape.length === 0) {
       return VecUtils.getBlockPosCenter(pos)
     }
