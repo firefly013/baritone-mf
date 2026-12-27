@@ -63,7 +63,7 @@ describe('phase1 terrain smoke', () => {
     await waitFor(() => isWithinBlock(bot, ladder.start.x, ladder.start.y, ladder.start.z, 0.2), 5000)
     const ladderBottom = await waitForBlockName(bot, new Vec3(0, 100, 4), 'ladder')
     expect(ladderBottom).toBe('ladder')
-    expect(bot.blockAt(new Vec3(0, 100, 4))?.getProperties().facing).toBe('south')
+    expect(bot.blockAt(new Vec3(0, 100, 4))?.getProperties().facing).toBe('north')
     expect(await waitForBlockName(bot, new Vec3(0, 104, 4), 'ladder')).toBe('ladder')
     expect(await waitForBlockName(bot, new Vec3(0, 104, 5), 'stone')).toBe('stone')
     expect(await waitForBlockName(bot, new Vec3(0, 99, 5), 'stone')).toBe('stone')

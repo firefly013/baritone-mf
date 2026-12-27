@@ -315,7 +315,9 @@ export function ladderColumnArena(server: ServerHarness, player: string): Ladder
   const platform = box(new Vec3(-2, STAND_Y + 4, 5), new Vec3(2, STAND_Y + 4, 8))
   fillBox(server, new Vec3(0, STAND_Y, 5), new Vec3(0, STAND_Y + 3, 5), 'stone')
   fillBox(server, platform.min, platform.max, 'stone')
-  fillBox(server, ladder.min, ladder.max, 'ladder[facing=south]')
+  // The support column is south (z=5) of the ladder block; vanilla LadderBlock FACING points
+  // away from its backing wall, so a wall on the south side is attached by facing=north.
+  fillBox(server, ladder.min, ladder.max, 'ladder[facing=north]')
   teleport(server, player, start)
   return { start, goal, ladder, platform, height: 5 }
 }

@@ -9,6 +9,8 @@ export interface BotConnectOptions {
   username?: string
   version?: ClientVersion
   host?: string
+  /** Runs synchronously right after createBot, before login/game/chunk events (e.g. loadPlugin). */
+  setup?: (bot: Bot) => void
 }
 
 export class BotHarness {
@@ -22,6 +24,7 @@ export class BotHarness {
       auth: 'offline'
     })
     try {
+      options.setup?.(bot)
       await waitForSpawn(bot)
       await bot.waitForChunksToLoad()
     } catch (error) {
