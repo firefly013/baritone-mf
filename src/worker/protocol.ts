@@ -1,6 +1,7 @@
 // Message protocol between the main thread and the path/packer workers.
 
 import type { GoalJSON } from '../api/pathing/goals/Goal'
+import type { ChunkSnapshot } from '../utils/WorldView'
 
 export type BlockCoord = [number, number, number]
 
@@ -145,3 +146,25 @@ export interface PathWorkerInitData {
   height: number
   workerSetupModule?: string
 }
+
+// ---- packer worker messages ----
+
+export interface PackRequestMessage {
+  type: 'pack'
+  id: number
+  snapshot: ChunkSnapshot
+}
+
+export interface PackResultMessage {
+  type: 'packed'
+  id: number
+  message: CacheChunkMessage
+}
+
+export interface PackErrorMessage {
+  type: 'packError'
+  id: number
+  error: string
+}
+
+export type PackerWorkerResponse = PackResultMessage | PackErrorMessage

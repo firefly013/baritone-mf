@@ -2,10 +2,11 @@
 // serialized by the main thread so BlockStateInterface can fall back to cached
 // blocks for unloaded chunks.
 
-import { BitSet, CachedChunk } from '../cache/CachedChunk'
+import type { CachedChunk } from '../cache/CachedChunk'
+import { cacheMessageToChunk } from './cacheSerialize'
 import type { DimensionInfo } from '../cache/DimensionInfo'
 import { BlockPos } from '../api/utils/BlockPos'
-import { BlockState } from '../utils/BlockState'
+import type { BlockState } from '../utils/BlockState'
 import type { ICachedRegion } from '../api/cache/ICachedRegion'
 import type { ICachedWorld } from '../api/cache/ICachedWorld'
 import type { IWorldData } from '../api/cache/IWorldData'
@@ -25,21 +26,7 @@ export class MirrorCachedRegion implements ICachedRegion {
   }
 
   putChunk (message: CacheChunkMessage): void {
-    const overview = Array.from(message.overviewStateIds, stateId => BlockState.fromStateId(stateId))
-    const specialBlockLocations = new Map<string, BlockPos[]>()
-    for (const [name, coords] of message.special) {
-      specialBlockLocations.set(name, coords.map(([x, y, z]) => new BlockPos(x, y, z)))
-    }
-    const chunk = new CachedChunk(
-      message.x,
-      message.z,
-      message.height,
-      BitSet.valueOf(message.bytes),
-      overview,
-      specialBlockLocations,
-      message.cacheTimestamp
-    )
-    this.chunks.set(`${message.x},${message.z}`, chunk)
+    this.chunks.set(`${message.x},${message.z}`, cacheMessageToChunk(message))
   }
 
   /** x and z are region-local (0..511); y is a world y coordinate (as ICachedRegion consumers pass). */

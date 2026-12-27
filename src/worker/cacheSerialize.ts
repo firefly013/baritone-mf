@@ -1,6 +1,8 @@
 // Serialize a packed CachedChunk for the path worker world mirror.
 
-import type { CachedChunk } from '../cache/CachedChunk'
+import { BitSet, CachedChunk } from '../cache/CachedChunk'
+import { BlockPos } from '../api/utils/BlockPos'
+import { BlockState } from '../utils/BlockState'
 import type { CacheChunkMessage } from './protocol'
 
 export function chunkToCacheMessage (chunk: CachedChunk): CacheChunkMessage {
@@ -26,4 +28,21 @@ export function chunkToCacheMessage (chunk: CachedChunk): CacheChunkMessage {
     special,
     cacheTimestamp: chunk.cacheTimestamp
   }
+}
+
+export function cacheMessageToChunk (message: CacheChunkMessage): CachedChunk {
+  const overview = Array.from(message.overviewStateIds, stateId => BlockState.fromStateId(stateId))
+  const specialBlockLocations = new Map<string, BlockPos[]>()
+  for (const [name, coords] of message.special) {
+    specialBlockLocations.set(name, coords.map(([x, y, z]) => new BlockPos(x, y, z)))
+  }
+  return new CachedChunk(
+    message.x,
+    message.z,
+    message.height,
+    BitSet.valueOf(message.bytes),
+    overview,
+    specialBlockLocations,
+    message.cacheTimestamp
+  )
 }
