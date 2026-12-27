@@ -56,11 +56,53 @@ export {
 } from './process/BuilderProcess'
 export type { IBuilderProcess } from './api/process/IBuilderProcess'
 export { SelectionSchematic } from './api/schematic/SelectionSchematic'
-export type { ISchematic } from './api/schematic/ISchematic'
 export {
   GoalAdjacent,
   GoalPlace,
   GoalBreak,
   GoalBreakFromAbove,
-  JankyGoalComposite
+  JankyGoalComposite,
+  GoalThreeBlocks,
+  GoalRunAwayNoGoal,
+  GoalXZMaintainY
 } from './api/pathing/goals'
+export type { ISchematic } from './api/schematic/ISchematic'
+
+// Processes
+export { MineProcess } from './process/MineProcess'
+export type { IMineProcess } from './api/process/IMineProcess'
+export { FollowProcess } from './process/FollowProcess'
+export type { IFollowProcess } from './api/process/IFollowProcess'
+export { FarmProcess } from './process/FarmProcess'
+export type { IFarmProcess } from './api/process/IFarmProcess'
+export { ExploreProcess } from './process/ExploreProcess'
+export type { IExploreProcess } from './api/process/IExploreProcess'
+export { GetToBlockProcess } from './process/GetToBlockProcess'
+export type { IGetToBlockProcess } from './api/process/IGetToBlockProcess'
+export { BackfillProcess } from './process/BackfillProcess'
+export { InventoryPauserProcess } from './process/InventoryPauserProcess'
+export { ElytraProcess } from './process/ElytraProcess'
+export type { IElytraProcess } from './api/process/IElytraProcess'
+export { PathingCommand } from './api/process/PathingCommand'
+export { PathingCommandType } from './api/process/PathingCommandType'
+export { PathingCommandContext } from './utils/PathingCommandContext'
+
+// Selection and commands
+export { Selection } from './selection/Selection'
+export { SelectionManager } from './selection/SelectionManager'
+export { CommandManager } from './command/manager/CommandManager'
+export { DefaultCommands } from './command/defaults/DefaultCommands'
+export { Command } from './command/Command'
+
+// World cache, blocks and settings helpers
+export { WorldProvider } from './cache/WorldProvider'
+export { CachedWorld } from './cache/CachedWorld'
+export { CachedRegion } from './cache/CachedRegion'
+export { CachedChunk } from './cache/CachedChunk'
+export { BlockOptionalMeta } from './api/utils/BlockOptionalMeta'
+export { BlockOptionalMetaLookup } from './api/utils/BlockOptionalMetaLookup'
+export { BlockPos } from './api/utils/BlockPos'
+export { BetterBlockPos } from './api/utils/BetterBlockPos'
+export { BlockState } from './utils/BlockState'
+export { Blocks } from './utils/Blocks'
+export { Vec3 } from 'vec3'
