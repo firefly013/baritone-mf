@@ -81,6 +81,24 @@ export interface BlockUpdateMessage {
 }
 
 /**
+ * A packed 2-bit cached chunk sent to the path worker so its BlockStateInterface
+ * can fall back to the cached world for unloaded chunks.
+ */
+export interface CacheChunkMessage {
+  type: 'cacheChunk'
+  x: number
+  z: number
+  height: number
+  /** BitSet.toByteArray() of the PathingBlockType data. */
+  bytes: Uint8Array
+  /** Surface overview block state ids (256 entries, index (z << 4) | x). */
+  overviewStateIds: Uint16Array
+  /** Tracked block locations: [name, [[x, y, z], ...]]. */
+  special: [string, BlockCoord[]][]
+  cacheTimestamp: number
+}
+
+/**
  * One path step as reported by the worker. `move` is the Moves enum entry name
  * (e.g. 'TRAVERSE_NORTH', 'PARKOUR_EAST') so the main thread can rebuild the
  * exact Movement via Moves.valueOf(move).apply0(context, src).
@@ -115,6 +133,7 @@ export type MainToWorkerMessage =
   | ChunkLoadMessage
   | ChunkUnloadMessage
   | BlockUpdateMessage
+  | CacheChunkMessage
 
 export type WorkerToMainMessage =
   | SearchProgressMessage
