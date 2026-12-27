@@ -84,6 +84,8 @@ export interface TestPlayerOptions {
   boundingBox?: AABB
   horizontalCollision?: boolean
   wall?: boolean
+  speed?: number
+  attributes?: Record<string, number>
 }
 
 export class TestPlayer implements PlayerLike {
@@ -99,6 +101,8 @@ export class TestPlayer implements PlayerLike {
   _airSupply: number
   _crouching: boolean
   _sprinting = false
+  _speed: number
+  _attributes: Record<string, number>
   _horizontalCollision: boolean
   _wall: boolean
   _abilities: AbilitiesLike = { flying: false }
@@ -123,6 +127,8 @@ export class TestPlayer implements PlayerLike {
     this._food = opts.food ?? 20
     this._airSupply = opts.airSupply ?? 300
     this._crouching = opts.crouching ?? false
+    this._speed = opts.speed ?? 0.1
+    this._attributes = { ...(opts.attributes ?? {}) }
     this._horizontalCollision = opts.horizontalCollision ?? false
     this._wall = opts.wall ?? false
     this._inventory = new TestInventory(opts.items ?? [], opts.offhand)
@@ -181,7 +187,8 @@ export class TestPlayer implements PlayerLike {
     const amp = this._effects.get(effect)
     return amp === undefined ? null : { getAmplifier: () => amp }
   }
-  getAttributeValue (_attribute: string): number { return 0 }
+  getAttributeValue (attribute: string): number { return this._attributes[attribute] ?? 0 }
+  getSpeed (): number { return this._speed * (this._sprinting ? 1.3 : 1) }
   getItemInHand (): ItemLike { return this.getInventory().getItem(this.getInventory().selected) }
   isHandsBusy (): boolean { return false }
   swing (): void {}

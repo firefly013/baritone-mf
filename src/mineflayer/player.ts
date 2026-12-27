@@ -5,6 +5,7 @@ import type { Bot } from 'mineflayer'
 import { AABB } from '../api/utils/AABB'
 import { BlockPos } from '../api/utils/BlockPos'
 import { BlockState } from '../utils/BlockState'
+import { Attributes } from '../api/utils/Attributes'
 import type {
   AbilitiesLike,
   EffectInstanceLike,
@@ -116,8 +117,13 @@ class MineflayerInventory implements InventoryLike {
 
 interface AttributeInstance {
   value: number
-  modifiers?: { operation: number; amount: number }[]
+  modifiers?: { uuid?: string; operation: number; amount: number }[]
 }
+
+// Vanilla LivingEntity.SPEED_MODIFIER_SPRINTING / Player default MOVEMENT_SPEED.
+const SPRINTING_UUID = '662a6b8d-da3e-4c1c-8813-96ea6097278d'
+const SPRINT_SPEED_MODIFIER = 0.3
+const DEFAULT_PLAYER_SPEED = 0.1
 
 function attributeValue (attr: AttributeInstance): number {
   let x = attr.value
@@ -383,6 +389,19 @@ export class MineflayerPlayer implements PlayerLike {
     const attr = attrs[attribute]
     if (attr === undefined) return 0
     return attributeValue(attr)
+  }
+
+  getSpeed (): number {
+    const attrs = (this.bot.entity as unknown as { attributes?: Record<string, AttributeInstance> }).attributes ?? {}
+    const attr = attrs[Attributes.MOVEMENT_SPEED]
+    const base = attr ?? { value: DEFAULT_PLAYER_SPEED, modifiers: [] }
+    // Vanilla LocalPlayer#setSprinting adds/removes this modifier locally; mirror it here so
+    // getSpeed is correct regardless of whether prismarine-physics or the server applied it.
+    const modifiers = (base.modifiers ?? []).filter(m => m.uuid !== SPRINTING_UUID)
+    if (this.entity().isSprinting === true) {
+      modifiers.push({ uuid: SPRINTING_UUID, operation: 2, amount: SPRINT_SPEED_MODIFIER })
+    }
+    return attributeValue({ value: base.value, modifiers })
   }
 
   getItemInHand (): ItemLike {

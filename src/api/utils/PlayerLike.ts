@@ -86,6 +86,8 @@ export interface PlayerLike {
   hasEffect(effect: string): boolean
   getEffect(effect: string): EffectInstanceLike | null
   getAttributeValue(attribute: string): number
+  /** Vanilla LocalPlayer#getSpeed: MOVEMENT_SPEED attribute value, including the sprinting boost. */
+  getSpeed(): number
   getItemInHand(): ItemLike
   /** Upstream LocalPlayer#getItemBySlot(EquipmentSlot); adapters supply armor/offhand equipment. */
   getItemBySlot?(slot: EquipmentSlot): ItemLike

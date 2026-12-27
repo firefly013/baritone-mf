@@ -213,6 +213,11 @@ function isShapeFullBlockState (state: BlockState): boolean {
   return result
 }
 
+/** Vanilla 1.21.4 BlockState#isCollisionShapeFullBlock (block-state-only collision shape). */
+export function isCollisionShapeFullBlock (state: BlockState): boolean {
+  return isShapeFullBlockState(state)
+}
+
 // ---------------------------------------------------------------------------
 // Fluid predicates
 // ---------------------------------------------------------------------------
