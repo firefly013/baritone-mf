@@ -213,12 +213,17 @@ interface BuilderSnapshotRegion {
   states: Int32Array
   /** Last immutable snapshot array returned to callers; equals `states` after each change. */
   materialized: Int32Array
-  pending: Map<string, { x: number, y: number, z: number, state: BlockState }>
+  /**
+   * Cell indices (within the compact grid) dirtied by block-change events since the last
+   * snapshot. Bounded by the compact region size; large batches fold into `pendingAll`.
+   */
+  pendingCells: Set<number>
+  /** When true, the next snapshot rescans the whole compact region instead of patching cells. */
+  pendingAll: boolean
 }
 
 interface BlockChangePairLike {
   first(): BlockPos
-  second(): BlockState
 }
 
 interface BlockChangeEventLike {
@@ -227,11 +232,12 @@ interface BlockChangeEventLike {
 
 /**
  * Caches the worker BuilderContextSnapshot desired-state grid for the active schematic/origin/
- * layer/approx-placeable configuration. World block changes are patched into the cached grid
- * incrementally (each cell's inSchematic/desiredState depends only on its own world state), and
- * chunk/world events clear the cache. Snapshot arrays are immutable to callers: a changed cell
- * produces a fresh Int32Array so earlier snapshots remain frozen; unchanged requests reuse the
- * same array.
+ * layer/approx-placeable configuration. World block changes inside the compact region are marked
+ * as pending cells (out-of-region changes are ignored; large batches fold into a full-region
+ * rescan so pending state stays bounded while idle), then patched on the next snapshot from the
+ * request-time BSI. Chunk/world events clear the cache. Snapshot arrays are immutable to callers:
+ * a changed cell produces a fresh Int32Array so earlier snapshots remain frozen; unchanged
+ * requests reuse the same array.
  */
 class BuilderSnapshotCache {
   private enabled = false
@@ -251,15 +257,26 @@ class BuilderSnapshotCache {
 
   recordBlockChanges (blocks: readonly BlockChangePairLike[]): void {
     if (!this.enabled || this.region === null) return
-    const pending = this.region.pending
+    const region = this.region
+    if (region.pendingAll) return
+    const cellCount = region.widthX * region.yCount * region.lengthZ
+    if (cellCount === 0) return
     for (const pair of blocks) {
       const pos = pair.first()
-      pending.set(`${pos.x},${pos.y},${pos.z}`, {
-        x: pos.x,
-        y: pos.y,
-        z: pos.z,
-        state: pair.second()
-      })
+      const localX = pos.x - region.originX
+      const localZ = pos.z - region.originZ
+      const localY = pos.y - region.originY - region.yStart
+      if (localX < 0 || localX >= region.widthX ||
+        localZ < 0 || localZ >= region.lengthZ ||
+        localY < 0 || localY >= region.yCount) {
+        continue
+      }
+      region.pendingCells.add((localY * region.lengthZ + localZ) * region.widthX + localX)
+      if (region.pendingCells.size * 2 > cellCount) {
+        region.pendingCells.clear()
+        region.pendingAll = true
+        return
+      }
     }
   }
 
@@ -302,25 +319,16 @@ class BuilderSnapshotCache {
       existing.lengthZ === lengthZ &&
       existing.approxSignature === approxSignature &&
       existing.skipSignature === skipSignature) {
-      if (existing.pending.size > 0) {
+      if (existing.pendingAll || existing.pendingCells.size > 0) {
         this.applyPending(existing, bsi)
       }
       return existing
     }
 
-    const states = new Int32Array(widthX * yCount * lengthZ).fill(-1)
     const approx = [...approxPlaceable]
-    for (let y = 0; y < yCount; y++) {
-      const localY = yStart + y
-      for (let z = 0; z < lengthZ; z++) {
-        for (let x = 0; x < widthX; x++) {
-          const current = bsi.get0(originX + x, originY + localY, originZ + z)
-          if (!schematic.inSchematic(x, localY, z, current)) continue
-          const desired = schematic.desiredState(x, localY, z, current, approx)
-          states[(y * lengthZ + z) * widthX + x] = desired.stateId
-        }
-      }
-    }
+    const states = this.scanRegion(
+      schematic, originX, originY, originZ, yStart, yCount, widthX, lengthZ, approx, bsi
+    )
     const region: BuilderSnapshotRegion = {
       schematic,
       originX,
@@ -335,45 +343,101 @@ class BuilderSnapshotCache {
       skipSignature,
       states,
       materialized: states,
-      pending: new Map()
+      pendingCells: new Set(),
+      pendingAll: false
     }
     this.region = region
     return region
+  }
+
+  private scanRegion (
+    schematic: ISchematic,
+    originX: number,
+    originY: number,
+    originZ: number,
+    yStart: number,
+    yCount: number,
+    widthX: number,
+    lengthZ: number,
+    approx: BlockState[],
+    bsi: { get0(x: number, y: number, z: number): BlockState }
+  ): Int32Array {
+    const states = new Int32Array(widthX * yCount * lengthZ).fill(-1)
+    for (let y = 0; y < yCount; y++) {
+      const localY = yStart + y
+      for (let z = 0; z < lengthZ; z++) {
+        for (let x = 0; x < widthX; x++) {
+          const current = bsi.get0(originX + x, originY + localY, originZ + z)
+          if (!schematic.inSchematic(x, localY, z, current)) continue
+          const desired = schematic.desiredState(x, localY, z, current, approx)
+          states[(y * lengthZ + z) * widthX + x] = desired.stateId
+        }
+      }
+    }
+    return states
   }
 
   private applyPending (
     region: BuilderSnapshotRegion,
     bsi: { get0(x: number, y: number, z: number): BlockState }
   ): void {
-    const updates: Array<[number, number]> = []
-    for (const change of region.pending.values()) {
-      const localX = change.x - region.originX
-      const localZ = change.z - region.originZ
-      const localY = change.y - region.originY - region.yStart
-      if (localX < 0 || localX >= region.widthX ||
-        localZ < 0 || localZ >= region.lengthZ ||
-        localY < 0 || localY >= region.yCount) {
-        continue
+    if (region.pendingAll) {
+      region.pendingAll = false
+      region.pendingCells.clear()
+      const scanned = this.scanRegion(
+        region.schematic,
+        region.originX,
+        region.originY,
+        region.originZ,
+        region.yStart,
+        region.yCount,
+        region.widthX,
+        region.lengthZ,
+        region.approxPlaceable,
+        bsi
+      )
+      let changed = scanned.length !== region.states.length
+      if (!changed) {
+        for (let i = 0; i < scanned.length; i++) {
+          if (scanned[i] !== region.states[i]) {
+            changed = true
+            break
+          }
+        }
       }
+      if (changed) {
+        region.states = scanned
+        region.materialized = scanned
+      }
+      return
+    }
+    const updates: Array<[number, number]> = []
+    const plane = region.widthX * region.lengthZ
+    for (const index of region.pendingCells) {
+      const localY = Math.floor(index / plane)
+      const remainder = index - localY * plane
+      const localZ = Math.floor(remainder / region.widthX)
+      const localX = remainder - localZ * region.widthX
+      const worldX = region.originX + localX
+      const worldY = region.originY + region.yStart + localY
+      const worldZ = region.originZ + localZ
       // Re-read the changed cell through the request-time BSI, matching a full rescan.
-      const current = bsi.get0(change.x, change.y, change.z)
+      const current = bsi.get0(worldX, worldY, worldZ)
       const fullLocalY = region.yStart + localY
-      const index = (localY * region.lengthZ + localZ) * region.widthX + localX
-      let desiredId = -1
-      if (region.schematic.inSchematic(localX, fullLocalY, localZ, current)) {
-        desiredId = region.schematic.desiredState(
+      const desiredId = region.schematic.inSchematic(localX, fullLocalY, localZ, current)
+        ? region.schematic.desiredState(
           localX,
           fullLocalY,
           localZ,
           current,
           region.approxPlaceable
         ).stateId
-      }
+        : -1
       if (region.states[index] !== desiredId) {
         updates.push([index, desiredId])
       }
     }
-    region.pending.clear()
+    region.pendingCells.clear()
     if (updates.length === 0) return
     const next = region.states.slice()
     for (const [index, value] of updates) {

@@ -448,7 +448,7 @@ describe('BlockPlacement wall post shapes (WallBlock#getStateForPlacement)', () 
     expect(crossState?.getValue('up')).toBe(false)
 
     // WALL_POST_OVERRIDE blocks raise the post without covering POST_TEST.
-    for (const above of ['torch', 'oak_sign', 'white_banner', 'stone_pressure_plate']) {
+    for (const above of ['torch', 'oak_sign', 'white_banner', 'stone_pressure_plate', 'tripwire']) {
       const world = solidFloorWorld()
       world.set(0, 64, -1, 'stone')
       world.set(0, 64, 1, 'stone')
@@ -696,7 +696,9 @@ describe('BlockPlacement hanging signs', () => {
     const world = solidFloorWorld()
     world.set(1, 64, 0, 'stone')
     expect(canSurvive(wallSign, world, TARGET)).toBe(true)
-    expect(canSurvive(wallSign, solidFloorWorld(), TARGET)).toBe(false)
+    // WallHangingSignBlock does not override canSurvive (BlockBehaviour default true); only its
+    // getStateForPlacement checks flanking support (tested above).
+    expect(canSurvive(wallSign, solidFloorWorld(), TARGET)).toBe(true)
   })
 })
 
@@ -808,6 +810,92 @@ describe('BlockPlacement canBeReplaced context overrides', () => {
     const vineBody = BlockState.fromName('cave_vines_plant', { berries: false })
     expect(place('glow_berries', solidFloorWorld(), Direction.UP, { clickedState: vineBody })
       .context.replacingClickedOnBlock()).toBe(false)
+  })
+})
+
+describe('BlockPlacement multiface and vine survival rules', () => {
+  it('places resin_clump as a MultifaceBlock and allows same-item partial clump replacement', () => {
+    const world = new TestWorld()
+    world.set(0, 64, 1, 'stone')
+    const placed = place('resin_clump', world, Direction.UP, { clickedState: 'lantern' })
+    expect(placed.state?.getValue('south')).toBe(true)
+    expect(placed.state?.getValue('north')).toBe(false)
+    expect(placed.state?.getValue('waterlogged')).toBe(false)
+
+    // Existing partial resin_clump + resin_clump item replaces the clump and adds a face.
+    const partial = BlockState.fromName('resin_clump', {
+      east: true, waterlogged: false
+    })
+    const partialWorld = new TestWorld()
+    partialWorld.set(0, 63, 1, 'stone')
+    const added = place('resin_clump', partialWorld, Direction.UP, { clickedState: partial })
+    expect(added.context.replacingClickedOnBlock()).toBe(true)
+    expect(added.state?.getValue('east')).toBe(true)
+    expect(added.state?.getValue('south')).toBe(true)
+    expect(added.state?.getValue('north')).toBe(false)
+
+    // A full resin_clump cannot be replaced by another resin_clump item, but any other item
+    // can replace a multiface block (vanilla MultifaceBlock#canBeReplaced).
+    const full = BlockState.fromName('resin_clump', {
+      down: true, up: true, north: true, south: true, east: true, west: true, waterlogged: false
+    })
+    expect(place('resin_clump', solidFloorWorld(), Direction.UP, { clickedState: full })
+      .context.replacingClickedOnBlock()).toBe(false)
+    expect(place('stone', solidFloorWorld(), Direction.UP, { clickedState: full })
+      .context.replacingClickedOnBlock()).toBe(true)
+  })
+
+  it('accepts glow_lichen, sculk_vein and resin_clump on leaves faces and rejects unsupported faces', () => {
+    for (const name of ['glow_lichen', 'sculk_vein', 'resin_clump']) {
+      const leavesWorld = new TestWorld()
+      leavesWorld.set(1, 64, 0, 'oak_leaves')
+      const placed = place(name, leavesWorld, Direction.UP, { clickedState: 'lantern' }).state
+      expect(placed?.getValue('east'), name).toBe(true)
+      const placedState = placed!
+      expect(canSurvive(placedState, leavesWorld, TARGET), `${name} placement on leaves`).toBe(true)
+
+      // Reject a face with no support at all (air neighbour).
+      const unsupported = BlockState.fromName(name, { north: true, waterlogged: false })
+      expect(canSurvive(unsupported, solidFloorWorld(), TARGET), `${name} unsupported`).toBe(false)
+      // A supported face next to a full block is accepted.
+      const stoneWorld = solidFloorWorld()
+      stoneWorld.set(0, 64, -1, 'stone')
+      expect(canSurvive(unsupported, stoneWorld, TARGET), `${name} stone`).toBe(true)
+      // Mixed supported/unsupported faces must all be supported (vanilla MultifaceBlock#canSurvive).
+      const mixedWorld = solidFloorWorld()
+      mixedWorld.set(0, 64, -1, 'stone')
+      const mixed = BlockState.fromName(name, { north: true, south: true, waterlogged: false })
+      expect(canSurvive(mixed, mixedWorld, TARGET), `${name} mixed`).toBe(false)
+    }
+  })
+
+  it('accepts horizontal vines chained under an above vine and rejects unsupported faces', () => {
+    const aboveVine = BlockState.fromName('vine', { north: true })
+    const world = new TestWorld()
+    world.set(0, 65, 0, aboveVine)
+    const lowerVine = BlockState.fromName('vine', { north: true })
+    expect(canSurvive(lowerVine, world, TARGET)).toBe(true)
+
+    const placed = place('vine', world, Direction.UP, { clickedState: 'lantern' }).state
+    expect(placed?.getValue('north')).toBe(true)
+    expect(canSurvive(placed!, world, TARGET)).toBe(true)
+
+    // Unsupported horizontal face is rejected (above vine does not have north=true).
+    const noChainWorld = new TestWorld()
+    noChainWorld.set(0, 65, 0, BlockState.fromName('vine', { north: false }))
+    expect(canSurvive(lowerVine, noChainWorld, TARGET)).toBe(false)
+
+    // Horizontal face next to a full collision shape (leaves) is accepted.
+    const leavesWorld = new TestWorld()
+    leavesWorld.set(0, 64, -1, 'oak_leaves')
+    expect(canSurvive(lowerVine, leavesWorld, TARGET)).toBe(true)
+
+    // UP face is supported by a block above (stone), and rejected with air above.
+    const upVine = BlockState.fromName('vine', { up: true })
+    const stoneAbove = new TestWorld()
+    stoneAbove.set(0, 65, 0, 'stone')
+    expect(canSurvive(upVine, stoneAbove, TARGET)).toBe(true)
+    expect(canSurvive(upVine, new TestWorld(), TARGET)).toBe(false)
   })
 })
 

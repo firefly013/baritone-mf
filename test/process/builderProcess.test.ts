@@ -64,6 +64,8 @@ interface BuilderSetupOptions {
   yaw?: number
   items?: ReturnType<typeof item>[]
   selected?: number
+  /** Set false to omit getGameEventHandler (disables snapshot cache event tracking). */
+  withEventBus?: boolean
 }
 
 function setup (opts: BuilderSetupOptions = {}) {
@@ -137,6 +139,9 @@ function setup (opts: BuilderSetupOptions = {}) {
     },
     emitChunkEvent: () => {
       for (const listener of eventListeners) listener.onChunkEvent?.()
+    },
+    emitWorldEvent: () => {
+      for (const listener of eventListeners) listener.onWorldEvent?.()
     }
   }
   const baritone = {
@@ -147,7 +152,7 @@ function setup (opts: BuilderSetupOptions = {}) {
     getInputOverrideHandler: () => input,
     getInventoryBehavior: () => inventoryBehavior,
     getSelectionManager: () => selectionManager,
-    getGameEventHandler: () => eventBus,
+    ...(opts.withEventBus === false ? {} : { getGameEventHandler: () => eventBus }),
     logDirect: (message: string) => logs.direct.push(message),
     logNotification: (message: string) => logs.notification.push(message),
     logDebug: (message: string) => logs.debug.push(message)
@@ -763,6 +768,92 @@ describe('BuilderCalculationContext snapshot caching', () => {
     const snap5 = bcc2.snapshotBuilder()
     expect(Array.from(snap5.schematicStates)).toEqual([LOG.stateId])
     expect(snap5.schematicStates).not.toBe(snap4.schematicStates)
+  })
+
+  it('clears on world events, ignores out-of-region changes and folds large pending batches', () => {
+    const world = new TestWorld()
+    const settings = new Settings()
+    const { process, eventBus } = setup({
+      settings,
+      world,
+      playerPos: { x: 0.5, y: 65, z: 0.5 },
+      items: [item('dirt'), item('stone')]
+    })
+    const currentSensitive2x2: ISchematic = {
+      inSchematic: (x, y, z) => x >= 0 && x < 2 && y === 0 && z >= 0 && z < 2,
+      desiredState: (_x, _y, _z, current) => current?.getBlock().name === 'dirt' ? STONE : DIRT,
+      reset: () => {},
+      widthX: () => 2,
+      heightY: () => 1,
+      lengthZ: () => 2,
+      size: () => 2
+    }
+    process.build('fold', currentSensitive2x2, new BetterBlockPos(2, 65, 0))
+    const cmd = process.onTick(false, true) as PathingCommandContext
+    const bcc = cmd.desiredCalcContext as BuilderCalculationContext
+    const snap1 = bcc.snapshotBuilder()
+    expect(Array.from(snap1.schematicStates)).toEqual([
+      DIRT.stateId, DIRT.stateId, DIRT.stateId, DIRT.stateId
+    ])
+
+    // Block changes outside the compact region are ignored without touching the cached array.
+    eventBus.emitBlockChange([{ x: 99, y: 65, z: 99, state: DIRT }])
+    expect(bcc.snapshotBuilder().schematicStates).toBe(snap1.schematicStates)
+
+    // Changing > half the region folds pending cells into a full-region rescan.
+    const changes: Array<{ x: number, y: number, z: number, state: BlockState }> = []
+    for (let x = 0; x < 2; x++) {
+      for (let z = 0; z < 2; z++) {
+        world.set(2 + x, 65, z, DIRT)
+        changes.push({ x: 2 + x, y: 65, z, state: DIRT })
+      }
+    }
+    eventBus.emitBlockChange(changes)
+    const snap2 = bcc.snapshotBuilder()
+    expect(Array.from(snap2.schematicStates)).toEqual([
+      STONE.stateId, STONE.stateId, STONE.stateId, STONE.stateId
+    ])
+    expect(snap2.schematicStates).not.toBe(snap1.schematicStates)
+    expect(Array.from(snap1.schematicStates)).toEqual([
+      DIRT.stateId, DIRT.stateId, DIRT.stateId, DIRT.stateId
+    ])
+
+    // onWorldEvent clears the cache so the next snapshot rescans fresh.
+    eventBus.emitWorldEvent()
+    const snap3 = bcc.snapshotBuilder()
+    expect(snap3.schematicStates).not.toBe(snap2.schematicStates)
+    expect(Array.from(snap3.schematicStates)).toEqual(Array.from(snap2.schematicStates))
+  })
+
+  it('falls back to fresh scans when the baritone host has no event bus', () => {
+    const world = new TestWorld()
+    const settings = new Settings()
+    const { process } = setup({
+      settings,
+      world,
+      playerPos: { x: 0.5, y: 65, z: 0.5 },
+      items: [item('dirt')],
+      withEventBus: false
+    })
+    const currentSensitive: ISchematic = {
+      inSchematic: (x, y, z) => x === 0 && y === 0 && z === 0,
+      desiredState: (_x, _y, _z, current) => current?.getBlock().name === 'dirt' ? STONE : DIRT,
+      reset: () => {},
+      widthX: () => 1,
+      heightY: () => 1,
+      lengthZ: () => 1,
+      size: () => 1
+    }
+    process.build('no-bus', currentSensitive, new BetterBlockPos(2, 65, 0))
+    const cmd = process.onTick(false, true) as PathingCommandContext
+    const bcc = cmd.desiredCalcContext as BuilderCalculationContext
+    const snap1 = bcc.snapshotBuilder()
+    expect(Array.from(snap1.schematicStates)).toEqual([DIRT.stateId])
+    // Direct world mutation without events is still visible because caching is disabled.
+    world.set(2, 65, 0, DIRT)
+    const snap2 = bcc.snapshotBuilder()
+    expect(Array.from(snap2.schematicStates)).toEqual([STONE.stateId])
+    expect(snap2.schematicStates).not.toBe(snap1.schematicStates)
   })
 
   it('compacts buildInLayers snapshots to the active layer slice', () => {
