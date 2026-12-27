@@ -17,7 +17,7 @@ npx vitest run --config vitest.e2e.config.ts e2e/phase1/terrainSmoke.test.ts e2e
 - **Bounded runs:** wrap each navigation wait in `withTimeout(..., ms, label)`; listen on `PathEvent` (`AT_GOAL`, `CALC_FAILED`, `CANCELED`, segment events). "Timeout/stuck" means no `AT_GOAL` and no progress within the timeout, or bot position stops advancing for several seconds.
 - **Server:** default flat world (`view-distance=8`, `simulation-distance=8`) except the long-distance scenario, which starts with `properties: { 'view-distance': '3', 'simulation-distance': '3' }`.
 
-## Planned plugin API (merge later; not imported by these assets)
+## Plugin API used by the E2E suites (loads the built dist plugin)
 
 - Load: `bot.loadPlugin(baritone)` -> `bot.baritone` (options include `dataDir`, `chatControl`).
 - Goal: `bot.baritone.getCustomGoalProcess().setGoalAndPath(new GoalBlock(x, y, z))`.

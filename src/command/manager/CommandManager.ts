@@ -84,7 +84,7 @@ export class CommandManager implements ICommandManager {
       text = text.slice(settings.prefix.value.length)
       ;[label, args] = expandCommand(text)
     }
-    return this.dispatch(label, args, text)
+    return this.dispatch(label, args)
   }
 
   executeArgs (args: readonly string[]): ICommand | null {
@@ -104,11 +104,11 @@ export class CommandManager implements ICommandManager {
     const commandArguments = rest.map(
       (value, index) => new CommandArgument(index, value, rest.slice(index).join(' '))
     )
-    return this.dispatch(label, commandArguments, label)
+    return this.dispatch(label, commandArguments)
   }
 
   executeExpanded (label: string, args: ICommandArgument[]): ICommand | null {
-    return this.dispatch(label, args, label)
+    return this.dispatch(label, args)
   }
 
   tabComplete (prefix: string): string[] {
@@ -150,7 +150,7 @@ export class CommandManager implements ICommandManager {
     }
   }
 
-  private dispatch (label: string, args: ICommandArgument[], source: string): ICommand | null {
+  private dispatch (label: string, args: ICommandArgument[]): ICommand | null {
     const command = this.getCommand(label)
     const consumer = new ArgConsumer(this, args)
     if (command === null) {

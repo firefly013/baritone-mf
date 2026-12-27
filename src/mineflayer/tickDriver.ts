@@ -228,6 +228,14 @@ export function installTickDriver (
       if (typeof bot.removeListener === 'function') {
         bot.removeListener('physicsTick', onPhysicsTick)
       }
+      if (driverOwnsSprint) {
+        driverOwnsSprint = false
+        const getControl = (bot as unknown as { getControlState?: (c: string) => boolean }).getControlState
+        const setControl = (bot as unknown as { setControlState?: (c: string, s: boolean) => void }).setControlState
+        if (typeof getControl === 'function' && getControl.call(bot, 'sprint') === true) {
+          setControl?.call(bot, 'sprint', false)
+        }
+      }
       if (originalPreTick !== null) {
         if (hadOwnPreTick) {
           ;(controlManager as { preTick?: () => void }).preTick = previousOwnPreTick
