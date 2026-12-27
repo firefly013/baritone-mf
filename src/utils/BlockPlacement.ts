@@ -136,6 +136,14 @@ function isWallBlockName (name: string): boolean {
   return name.endsWith('_wall')
 }
 
+/**
+ * Vanilla MultifaceBlock subclasses: GlowLichenBlock (glow_lichen), SculkVeinBlock (sculk_vein)
+ * and MultifaceBlock itself for resin_clump (Blocks.<clinit> `new dop(...)`).
+ */
+function isMultifaceBlockName (name: string): boolean {
+  return name === 'glow_lichen' || name === 'sculk_vein' || name === 'resin_clump'
+}
+
 function isLeavesName (name: string): boolean {
   return name.endsWith('_leaves')
 }
@@ -686,7 +694,7 @@ function blockCanBeReplacedWithContext (state: BlockState, context: BlockPlaceCo
     }
     return defaultCanBeReplaced(state, context)
   }
-  if (name === 'glow_lichen' || name === 'sculk_vein') {
+  if (isMultifaceBlockName(name)) {
     // MultifaceBlock#canBeReplaced: !holding the same item || any face direction is absent.
     if (!sameItem) return true
     for (const dir of Direction.values()) {
@@ -1165,9 +1173,10 @@ const WALL_TEST_SHAPES = {
 }
 
 function isWallPostOverride (state: BlockState): boolean {
-  // BlockTags.WALL_POST_OVERRIDE = torches, #signs, #banners, #pressure_plates.
+  // BlockTags.WALL_POST_OVERRIDE = torches, tripwire, #signs, #banners, #pressure_plates.
   const name = state.getBlock().name
   if (name === 'torch' || name === 'soul_torch' || name === 'redstone_torch') return true
+  if (name === 'tripwire') return true
   if (name.endsWith('_sign') && !name.endsWith('_hanging_sign')) return true
   if (name.endsWith('_banner')) return true
   return name.endsWith('_pressure_plate')
@@ -1933,7 +1942,7 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
   if (name === 'vine') {
     return vineState(name, context)
   }
-  if (name === 'glow_lichen' || name === 'sculk_vein') {
+  if (isMultifaceBlockName(name)) {
     return multifaceState(name, context, sourceWater)
   }
   if (name === 'tripwire') {
@@ -2224,8 +2233,9 @@ export function canSurvive (state: BlockState, world: WorldLike, pos: BlockPos):
     return false
   }
   if (isWallHangingSignName(name)) {
-    if (state.getValue('facing') === undefined) return true
-    return wallHangingSignCanPlace(state, world, pos)
+    // WallHangingSignBlock does not override canSurvive (BlockBehaviour default true); the
+    // flanking-support check in WallHangingSignBlock#canPlace only gates getStateForPlacement.
+    return true
   }
   if (name.endsWith('_hanging_sign')) {
     return isFaceSturdy(above, Direction.DOWN, 'center')
@@ -2274,22 +2284,33 @@ export function canSurvive (state: BlockState, world: WorldLike, pos: BlockPos):
   }
   if (name === 'moss_carpet') return isSolidRender(world, pos.below())
   if (name === 'carpet' || name.endsWith('_carpet')) return !below.isAir()
-  if (name === 'glow_lichen' || name === 'sculk_vein') {
+  if (isMultifaceBlockName(name)) {
+    // MultifaceBlock#canSurvive: at least one face set, every set face supported by either the
+    // neighbour's support or collision shape (same predicate as placement/updateShape).
+    let any = false
     for (const dir of Direction.values()) {
       if (!state.hasProperty(dir.name) || state.getValue(dir.name) !== true) continue
-      if (canAttachTo(world, pos, dir)) return true
+      if (!canAttachMultiface(world, pos, dir)) return false
+      any = true
     }
-    return false
+    return any
   }
   if (name === 'vine') {
+    // VineBlock#canSurvive = q(getUpdatedState(...)): keep faces supported by a neighbour's
+    // support/collision face (horizontal also chains under an above vine with the same face),
+    // and UP when the block above supports it (updateShape checks the above block's UP face;
+    // getStateForPlacement checks its DOWN face, so accept either). Drop unsupported faces and
+    // require at least one remaining face.
     for (const dir of Direction.values()) {
-      if (dir === Direction.DOWN) continue
       if (!state.hasProperty(dir.name) || state.getValue(dir.name) !== true) continue
       if (dir === Direction.UP) {
-        if (!above.isAir()) return true
+        if (isSupportOrCollisionFaceFull(above, Direction.UP) ||
+          isSupportOrCollisionFaceFull(above, Direction.DOWN)) {
+          return true
+        }
         continue
       }
-      if (canAttachTo(world, pos, dir)) return true
+      if (vineCanAttach(world, pos, dir)) return true
     }
     return false
   }
