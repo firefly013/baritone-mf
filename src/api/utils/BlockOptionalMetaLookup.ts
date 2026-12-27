@@ -31,6 +31,9 @@ export class BlockOptionalMetaLookup {
     second?: boolean | BlockOptionalMetaLookupInput,
     ...rest: BlockOptionalMetaLookupInput[]
   ) {
+    if (Array.isArray(first) && ((second !== undefined && typeof second !== 'boolean') || rest.length > 0)) {
+      throw new Error('IllegalArgumentException: Expected a single list of entries or variadic entries')
+    }
     let boms: BlockOptionalMeta[]
     if (Array.isArray(first) && typeof second === 'boolean') {
       boms = (first as readonly BlockOptionalMeta[]).map(

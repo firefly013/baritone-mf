@@ -4,6 +4,8 @@ import {
   getBlockDefForStateId,
   type PrismarineBlock
 } from './BlockRegistry'
+import { mirrorBlockState, rotateBlockState } from './BlockStateTransform'
+import type { SchematicMirror, SchematicRotation } from '../api/Settings'
 
 export interface BlockDef {
   readonly id: number
@@ -53,6 +55,8 @@ function computeFluidState (name: string, waterlogged: boolean): FluidState {
  */
 export class BlockState {
   private static readonly instances = new Map<number, BlockState>()
+  private static readonly rotateCache = new Map<string, BlockState>()
+  private static readonly mirrorCache = new Map<string, BlockState>()
 
   readonly stateId: number
   private readonly blockName: string
@@ -131,6 +135,38 @@ export class BlockState {
 
   hasProperty (prop: string): boolean {
     return Object.prototype.hasOwnProperty.call(this.properties, prop)
+  }
+
+  getProperties (): Readonly<Record<string, string | number | boolean>> {
+    return this.properties
+  }
+
+  /** Mirrors net.minecraft.world.level.block.state.BlockState#rotate. */
+  rotate (rotation: SchematicRotation): BlockState {
+    if (rotation === 'NONE') return this
+    const key = `${this.stateId}|${rotation}`
+    const cached = BlockState.rotateCache.get(key)
+    if (cached) return cached
+    const rotated = BlockState.fromName(
+      this.blockName,
+      rotateBlockState(this.blockName, this.properties, rotation)
+    )
+    BlockState.rotateCache.set(key, rotated)
+    return rotated
+  }
+
+  /** Mirrors net.minecraft.world.level.block.state.BlockState#mirror. */
+  mirror (mirror: SchematicMirror): BlockState {
+    if (mirror === 'NONE') return this
+    const key = `${this.stateId}|${mirror}`
+    const cached = BlockState.mirrorCache.get(key)
+    if (cached) return cached
+    const mirrored = BlockState.fromName(
+      this.blockName,
+      mirrorBlockState(this.blockName, this.properties, mirror)
+    )
+    BlockState.mirrorCache.set(key, mirrored)
+    return mirrored
   }
 
   getFluidState (): FluidState {
