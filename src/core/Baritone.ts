@@ -10,6 +10,7 @@ import type { Bot } from 'mineflayer'
 import type { IBaritone } from '../api/IBaritone'
 import type { IBaritoneCommandHost } from '../api/command/IBaritoneCommandHost'
 import type { ICommand } from '../api/command/ICommand'
+import type { ICommandArgument } from '../api/command/argument/ICommandArgument'
 import { ChatFormatting } from '../api/command/ChatFormatting'
 import { Settings } from '../api/Settings'
 import { SETTINGS_DEFAULT_NAME, SettingsUtil } from '../api/utils/SettingsUtil'
@@ -68,8 +69,16 @@ class GoalSettingsCommandManager extends CommandManager {
     return withGoalSettings(this.goalSettings, () => super.executeArgs(args))
   }
 
+  override executeExpanded (label: string, args: ICommandArgument[]): ICommand | null {
+    return withGoalSettings(this.goalSettings, () => super.executeExpanded(label, args))
+  }
+
   override tabComplete (prefix: string): string[] {
     return withGoalSettings(this.goalSettings, () => super.tabComplete(prefix))
+  }
+
+  override tabCompleteExpanded (label: string, args: ICommandArgument[]): string[] {
+    return withGoalSettings(this.goalSettings, () => super.tabCompleteExpanded(label, args))
   }
 }
 

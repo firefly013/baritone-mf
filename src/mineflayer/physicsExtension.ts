@@ -44,6 +44,19 @@ export interface PhysicsExtension extends LookEntityOutput {
   getEntityRotation(): Rotation
   restoreEntityRotationAfterPacket(yaw: number, pitch: number): void
   setAllowSwimStart(fn: (() => boolean) | null): void
+  /**
+   * MixinClientPlayerEntity#isKeyDown equivalent: returns the effective sprint key state
+   * (PathingBehavior#onPlayerSprintState override) or null to fall back to the real key.
+   */
+  setSprintKeyOverride(fn: (() => boolean | null) | null): void
+  /**
+   * Recompute the entity's pose/eye height from the current control state and the last
+   * simulated world. Baritone applies forced controls during the physicsTick handler after the
+   * physics simulation for that tick; without this refresh, ray traces done later in the same
+   * tick (block place/break helpers in process.nextTick) would use the previous tick's sneak
+   * eye height while the control-state packet sent to the server describes the new pose.
+   */
+  syncEntityPoseFromControls(): void
   setAutoApply(enabled: boolean): void
   uninstall(): void
 }
@@ -395,8 +408,10 @@ function blockAtFeetIsWater (world: WorldLike, pos: VecLike): boolean {
  * sprintSurvivesMinorCollision=true). Used before updateSwimming so the same tick's control
  * inputs can latch swimming, matching Baritone's sprint key behaviour.
  */
-function computeSprinting (state: PhysicsStateLike): boolean {
-  const control = state.control ?? {}
+function computeSprinting (
+  state: PhysicsStateLike,
+  control: NonNullable<PhysicsStateLike['control']>
+): boolean {
   const hasForwardImpulse = Boolean(control.forward && !control.back)
   let sprinting = Boolean(state.isSprinting)
   if (!control.sprint) {
@@ -503,6 +518,8 @@ class PhysicsExtensionImpl implements PhysicsExtension {
   private injectedTarget: LookTarget | null = null
   private pendingMovementRotation: Rotation | null = null
   private allowSwimStart: (() => boolean) | null = null
+  private sprintKeyOverride: (() => boolean | null) | null = null
+  private lastWorld: WorldLike | null = null
   private autoApply = true
   private readonly physicsTickListener = (): void => {
     if (!this.autoApply) {
@@ -552,6 +569,39 @@ class PhysicsExtensionImpl implements PhysicsExtension {
 
   setAllowSwimStart (fn: (() => boolean) | null): void {
     this.allowSwimStart = fn
+  }
+
+  setSprintKeyOverride (fn: (() => boolean | null) | null): void {
+    this.sprintKeyOverride = fn
+  }
+
+  syncEntityPoseFromControls (): void {
+    if (!this.installed || this.lastWorld === null) {
+      return
+    }
+    const entity = this.bot.entity
+    const pos = entity.position
+    const sneaking = Boolean(this.bot.getControlState?.('sneak')) ||
+      Boolean(this.bot.controlState?.sneak) ||
+      Boolean(entity.isSneaking) ||
+      Boolean(entity.crouching)
+    const flying = Boolean((entity as unknown as { flying?: boolean }).flying)
+    const swimming = Boolean(entity.isSwimming)
+    const fallFlying = Boolean(entity.elytraFlying) || entity.pose === 'fall_flying'
+    const pose = updatePose(
+      this.lastWorld,
+      pos,
+      entity.pose ?? 'standing',
+      swimming,
+      fallFlying,
+      sneaking,
+      flying
+    )
+    const dims = dimensionsForPose(pose)
+    entity.pose = pose
+    entity.height = dims.height
+    entity.width = dims.width
+    entity.eyeHeight = dims.eyeHeight
   }
 
   setAutoApply (enabled: boolean): void {
@@ -671,6 +721,9 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     }
 
     const hasWorld = world !== undefined && world !== null && typeof world.getBlock === 'function'
+    if (hasWorld) {
+      this.lastWorld = world
+    }
     const pos = state.pos
     const previousPose = entity.pose ?? 'standing'
     const previousDims = dimensionsForPose(previousPose)
@@ -690,7 +743,21 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       : Boolean(entity.isUnderWater)
     const underwater = eyeSubmerged
 
-    const sprinting = computeSprinting(state)
+    // MixinClientPlayerEntity#isKeyDown redirect: while pathing, PathingBehavior answers the
+    // sprint key query with PathExecutor#isSprinting; otherwise the real key applies.
+    const rawControl = state.control ?? {}
+    const sprintOverride = this.sprintKeyOverride?.() ?? null
+    const sprintKey = sprintOverride === null ? Boolean(rawControl.sprint) : sprintOverride
+    const control = sprintKey === Boolean(rawControl.sprint)
+      ? rawControl
+      : { ...rawControl, sprint: sprintKey }
+    const savedControl = state.control
+    let controlChanged = false
+    if (sprintOverride !== null) {
+      state.control = control
+      controlChanged = true
+    }
+    const sprinting = computeSprinting(state, control)
     state.isSprinting = sprinting
 
     const hasVehicle = (entity.vehicle !== undefined && entity.vehicle !== null) || (bot.vehicle !== undefined && bot.vehicle !== null)
@@ -714,8 +781,6 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     //    jump boost (0.04) even when vanilla would do a normal 0.42 ground jump out of shallow
     //    water, and has no swim pose pitch pull; both are restored here from vanilla 1.21.4.
     const preFlying = Boolean(state.flying)
-    const control = state.control ?? {}
-    const savedControl = state.control
     const wantsJump = Boolean(control.jump || state.jumpQueued)
     const inFluid = touchingWater || lavaScan.touching
     let suppressedJump = false
@@ -750,6 +815,7 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       }
       // suppress prismarine-physics's water jump boost so it is not added twice
       state.control = { ...control, jump: false }
+      controlChanged = true
       state.jumpQueued = false
       suppressedJump = true
       jumpTicksAfter = cooldown
@@ -801,7 +867,7 @@ class PhysicsExtensionImpl implements PhysicsExtension {
       } else {
         delete physicsWithDimensions.playerHeight
       }
-      if (suppressedJump && savedControl !== undefined) {
+      if (controlChanged && savedControl !== undefined) {
         state.control = savedControl
       }
     }
@@ -870,6 +936,9 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     entity.isInLava = lavaScan.touching
     entity.isUnderWater = underwater
     entity.isSwimming = swimming
+    // prismarine-physics 1.11.1 PlayerState.apply does not copy isSprinting (the reference copy
+    // does), so publish the derived value here like the other vanilla state fields.
+    entity.isSprinting = postState.isSprinting === true
     entity.waterHeight = waterScan.height
     entity.lavaHeight = lavaScan.height
     entity.fluidHeight = { water: waterScan.height, lava: lavaScan.height }

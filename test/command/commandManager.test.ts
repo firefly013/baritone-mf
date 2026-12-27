@@ -43,6 +43,8 @@ import { BlockOptionalMeta } from '../../src/api/utils/BlockOptionalMeta'
 import { Blocks } from '../../src/utils/BlockState'
 import { SettingsUtil, SETTINGS_DEFAULT_NAME } from '../../src/api/utils/SettingsUtil'
 import { SelectionManager } from '../../src/selection/SelectionManager'
+import { ChatEvent } from '../../src/api/event/events/ChatEvent'
+import { ExampleBaritoneControl } from '../../src/command/ExampleBaritoneControl'
 import type { BlockStateInterface } from '../../src/utils/BlockStateInterface'
 
 class FakePlayerContext extends IPlayerContext {
@@ -1239,5 +1241,43 @@ describe('path and execution control commands', () => {
     host.logs.length = 0
     manager.execute('pause 1')
     expect(texts(host)).toContain('Too many arguments (expected at most 0)')
+  })
+})
+
+describe('ExampleBaritoneControl', () => {
+  it('runs prefix commands and cancels the ChatEvent', () => {
+    const { host } = setup()
+    const control = new ExampleBaritoneControl(host)
+    const event = new ChatEvent('#goto 1 100 2')
+    control.onSendChatMessage(event)
+    expect(event.isCancelled()).toBe(true)
+    expect(host.customGoalProcess.getGoal()?.toString()).toBe('GoalBlock{x=1,y=100,z=2}')
+    expect(texts(host)).toContain('> goto 1 100 2')
+    expect(texts(host)).toContain('Going to: GoalBlock{x=1,y=100,z=2}')
+  })
+
+  it('accepts setting-name shorthands from chat', () => {
+    const { host } = setup()
+    const control = new ExampleBaritoneControl(host)
+    const toggle = new ChatEvent('allowParkour')
+    control.onSendChatMessage(toggle)
+    expect(toggle.isCancelled()).toBe(true)
+    expect(host.settingsState.allowParkour.value).toBe(true)
+
+    const value = new ChatEvent('allowParkour false')
+    control.onSendChatMessage(value)
+    expect(value.isCancelled()).toBe(true)
+    expect(host.settingsState.allowParkour.value).toBe(false)
+  })
+
+  it('leaves plain chat untouched when prefix and chat control are disabled', () => {
+    const { host } = setup()
+    host.settingsState.prefixControl.value = false
+    host.settingsState.chatControl.value = false
+    const control = new ExampleBaritoneControl(host)
+    const event = new ChatEvent('hello world')
+    control.onSendChatMessage(event)
+    expect(event.isCancelled()).toBe(false)
+    expect(host.customGoalProcess.getGoal()).toBeNull()
   })
 })

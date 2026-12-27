@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
-import { wireBotEvents, worldDescriptorFor } from '../../src/mineflayer/events'
+import { wireBotEvents, wireChatControl, worldDescriptorFor } from '../../src/mineflayer/events'
+import type { ChatEvent } from '../../src/api/event/events/ChatEvent'
 import { EventState } from '../../src/api/event/events/type/EventState'
 import { ChunkEventType } from '../../src/api/event/events/ChunkEvent'
 import { BlockState } from '../../src/utils/BlockState'
@@ -124,5 +125,40 @@ describe('wireBotEvents', () => {
 
     off()
     expect(client.listenerCount('packet')).toBe(0)
+  })
+})
+
+describe('wireChatControl', () => {
+  it('dispatches ChatEvent for bot.chat, skips cancelled sends, and restores bot.chat on unwire', () => {
+    const sent: string[] = []
+    const bot = {
+      chat: (message: string) => {
+        sent.push(message)
+      }
+    } as unknown as Bot
+    const seen: ChatEvent[] = []
+    let cancelNext = true
+    const off = wireChatControl(bot, {
+      onSendChatMessage: (event) => {
+        seen.push(event)
+        if (cancelNext) event.cancel()
+      }
+    })
+
+    bot.chat('#goto 1 2 3')
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.getMessage()).toBe('#goto 1 2 3')
+    expect(sent).toEqual([])
+
+    cancelNext = false
+    bot.chat('hello')
+    expect(seen).toHaveLength(2)
+    expect(sent).toEqual(['hello'])
+
+    off()
+    cancelNext = true
+    bot.chat('after')
+    expect(seen).toHaveLength(2)
+    expect(sent).toEqual(['hello', 'after'])
   })
 })

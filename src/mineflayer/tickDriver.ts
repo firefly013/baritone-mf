@@ -19,6 +19,7 @@
 
 import { EventState } from '../api/event/events/type/EventState'
 import { PlayerUpdateEvent } from '../api/event/events/PlayerUpdateEvent'
+import { SprintStateEvent } from '../api/event/events/SprintStateEvent'
 import { TickEvent, TickType } from '../api/event/events/TickEvent'
 import type { IEventBus } from '../api/event/listener/IEventBus'
 import type { IPathingControlManager } from '../api/pathing/calc/IPathingControlManager'
@@ -38,6 +39,7 @@ export interface TickDriverBaritoneLike {
   getPathingBehavior(): {
     onTick?(event: TickEvent): void
     isPathing?(): boolean
+    getCurrent?(): { isSprinting(): boolean } | null
   }
   getLookBehavior(): {
     updateTarget?(rotation: Rotation, blockInteract: boolean): void
@@ -86,6 +88,14 @@ export function installTickDriver (
   extension.setAllowSwimStart(
     () => baritone.settings().allowSwimming.value && baritone.getPathingBehavior().isPathing?.() === true
   )
+  const gameEventHandler = baritone.getGameEventHandler()
+  // MixinClientPlayerEntity#isKeyDown: vanilla's sprint-key check asks Baritone; while a path is
+  // executing, PathingBehavior answers with PathExecutor#isSprinting, else the real key applies.
+  extension.setSprintKeyOverride(() => {
+    const event = new SprintStateEvent()
+    gameEventHandler.onPlayerSprintState?.(event)
+    return event.getState()
+  })
   const lookBehavior = baritone.getLookBehavior()
   lookBehavior.attachPhysicsExtension?.(extension)
   const inputOverrideHandler = baritone.getInputOverrideHandler() as {
@@ -97,8 +107,6 @@ export function installTickDriver (
     inputOverrideHandler.setBot(bot)
   }
   inputOverrideHandler.setDeferredBlockActions?.(true)
-
-  const gameEventHandler = baritone.getGameEventHandler()
   const controlManager = baritone.getPathingControlManager()
 
   // 2. Guard PathingControlManager.preTick/postTick so they run exactly once per tick even if
@@ -155,6 +163,9 @@ export function installTickDriver (
     gameEventHandler.onTick.call(gameEventHandler, tickEvent)
     guardedPreTick()
     guardedPostTick()
+    // Forced controls changed during the dispatch (e.g. sneak); refresh pose/eye height so the
+    // rest of this tick's ray traces match the control state sent to the server.
+    extension.syncEntityPoseFromControls()
 
     // 2. Look output: PRE applies the target rotation via bot.look(..., force=true) / injects the
     // next simulation's movement target BEFORE mineflayer's synchronous updatePosition sends
@@ -203,6 +214,7 @@ export function installTickDriver (
           delete (controlManager as { postTick?: () => void }).postTick
         }
       }
+      extension.setSprintKeyOverride(null)
       installedDrivers.delete(baritone)
     }
   }

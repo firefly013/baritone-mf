@@ -326,7 +326,13 @@ export class MineflayerPlayerController implements IPlayerController {
       worldBorderHit: false,
       sequence: this.nextSequence()
     })
-    return 'SUCCESS'
+    // Vanilla MultiPlayerGameMode#useItemOn returns ItemStack#useOn's result: blocks place via
+    // BlockItem#useOn (SUCCESS), while use-only items such as buckets return PASS and the caller
+    // (BlockPlaceHelper, mirroring Minecraft#startUseItem) then sends processRightClick/use_item.
+    // Mineflayer has no client-side item predicate to predict useOn here, so report PASS (not
+    // consumed) and let the follow-up use_item run; BlockItem#use is a no-op, and items that
+    // only act through use_item (water bucket, empty bucket, pearls, etc.) now work.
+    return 'PASS'
   }
 
   processRightClick (player: PlayerLike, _world: WorldLike, hand: InteractionHand): InteractionResult {

@@ -11,8 +11,9 @@
 
 import type { Bot, Plugin } from 'mineflayer'
 import { Baritone } from '../core/Baritone'
+import { ExampleBaritoneControl } from '../command/ExampleBaritoneControl'
 import { installTickDriver, type TickDriverBotLike } from './tickDriver'
-import { wireBotEvents } from './events'
+import { wireBotEvents, wireChatControl } from './events'
 import { resolveOptions, type BaritonePluginOptions } from './options'
 
 export type { BaritonePluginOptions, ResolvedBaritonePluginOptions } from './options'
@@ -26,6 +27,7 @@ export function createBaritonePlugin (options: BaritonePluginOptions = {}): Plug
       return
     }
     const baritone = new Baritone(bot, resolved)
+    baritone.getGameEventHandler().registerEventListener(new ExampleBaritoneControl(baritone))
 
     // PathingControlManager#postTick is private upstream; tickDriver's structural type exposes it
     // so it can install the once-per-tick guard (it already casts when wrapping the method).
@@ -37,12 +39,16 @@ export function createBaritonePlugin (options: BaritonePluginOptions = {}): Plug
       onChunkColumnUnload: (chunkX, chunkZ) => baritone.handleChunkColumnUnload(chunkX, chunkZ),
       onBlockUpdate: (position, stateId) => baritone.handleBlockUpdate(position.x, position.y, position.z, stateId)
     })
+    const unwireChat = resolved.chatControl ? wireChatControl(bot, baritone.getGameEventHandler()) : null
 
     const onEnd = (): void => {
       baritone.shutdown()
     }
     baritone.onShutdown(() => tickHandle.uninstall())
     baritone.onShutdown(unwireEvents)
+    if (unwireChat !== null) {
+      baritone.onShutdown(unwireChat)
+    }
     baritone.onShutdown(() => {
       bot.removeListener('end', onEnd)
       bot.removeListener('kicked', onEnd)

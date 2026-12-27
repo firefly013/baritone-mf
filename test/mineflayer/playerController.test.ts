@@ -127,11 +127,13 @@ describe('MineflayerPlayerController', () => {
     expect(controller.hasBrokenBlock()).toBe(true)
   })
 
-  it('sends block_place with hand/direction/cursor/sequence', () => {
+  it('sends block_place with hand/direction/cursor/sequence and reports PASS for the use_item fallback', () => {
     const hit = new BlockHitResult(new Vec3(5.5, 65, 5.25), Direction.UP, new BlockPos(5, 64, 5), false, false)
     const { controller, written, player, host } = setup()
+    // PASS makes BlockPlaceHelper also call processRightClick (use_item), matching vanilla when
+    // ItemStack#useOn does not consume (e.g. water bucket placement).
     const result = controller.processRightClickBlock(player, host.world(), 'off_hand', hit)
-    expect(result).toBe('SUCCESS')
+    expect(result).toBe('PASS')
     const blockPlace = written.filter(w => w.name === 'block_place')
     expect(blockPlace).toHaveLength(1)
     const packet = blockPlace[0]!.data

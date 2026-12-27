@@ -8,7 +8,10 @@ export interface BaritonePluginOptions {
   dataDir?: string
   /** Optional log sink. Default: writes to console. */
   logger?: LoggerSink
-  /** Reserved: optional chat-command wiring hook. Default: false (programmatic command entry only). */
+  /**
+   * Intercept outbound bot.chat messages as Baritone ChatEvents (prefix/chat control handled by
+   * ExampleBaritoneControl per settings). Default: false (programmatic command entry only).
+   */
   chatControl?: boolean
   /** Module specifier imported by the path worker at startup (for custom goal codecs). */
   workerSetupModule?: string

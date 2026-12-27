@@ -15,7 +15,11 @@ function makeColumn (special: { x: number; y: number; z: number; stateId: number
   return {
     minY: -64,
     worldHeight: 384,
+    // ChunkColumn expects chunk-local x/z (0..15) and absolute y, like prismarine-world posInChunk.
     getBlockStateId (pos: Vec3): number {
+      if (pos.x < 0 || pos.x > 15 || pos.z < 0 || pos.z > 15) {
+        throw new Error(`ChunkColumn.getBlockStateId expects local x/z, got ${pos.x},${pos.z}`)
+      }
       if (special !== null && pos.x === special.x && pos.y === special.y && pos.z === special.z) {
         return special.stateId
       }
@@ -200,8 +204,8 @@ describe('worldBridge', () => {
     expect(snapshot.states[index]).toBe(STONE_ID)
     expect(snapshot.states.length).toBe(256 * 384)
 
-    const negBot = makeBot({ column: makeColumn({ x: -11, y: 0, z: -16, stateId: STONE_ID }) })
-    ;(negBot.world as any).getColumn = (cx: number, cz: number) => (cx === -1 && cz === -1 ? makeColumn({ x: -11, y: 0, z: -16, stateId: STONE_ID }) : null)
+    const negBot = makeBot({ column: makeColumn({ x: 5, y: 0, z: 0, stateId: STONE_ID }) })
+    ;(negBot.world as any).getColumn = (cx: number, cz: number) => (cx === -1 && cz === -1 ? makeColumn({ x: 5, y: 0, z: 0, stateId: STONE_ID }) : null)
     const neg = captureChunk(negBot, -1, -1)!
     expect(neg.chunkX).toBe(-1)
     expect(neg.states[((0 - -64) * 256) + (0 * 16) + 5]).toBe(STONE_ID)

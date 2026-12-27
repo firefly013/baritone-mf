@@ -295,6 +295,61 @@ describe('installPhysicsExtension', () => {
     expect(bot.physics.playerHeight).toBe(1.8)
   })
 
+  it('syncs crouching pose and eye height when forced control state changes after physics', () => {
+    const bot = makeBot(new Vec3(0.5, 64, 0.5))
+    bot.controlState = { sneak: false }
+    const extension = installPhysicsExtension(bot, null)
+    bot.physics.simulatePlayer(makeState(bot), makeWorld(() => false))
+
+    bot.controlState.sneak = true
+    extension.syncEntityPoseFromControls()
+    expect(bot.entity.pose).toBe('crouching')
+    expect(bot.entity.eyeHeight).toBe(1.27)
+    expect(bot.entity.height).toBe(1.5)
+
+    bot.controlState.sneak = false
+    extension.syncEntityPoseFromControls()
+    expect(bot.entity.pose).toBe('standing')
+    expect(bot.entity.eyeHeight).toBe(1.62)
+    expect(bot.entity.height).toBe(1.8)
+  })
+
+  it('uses the sprint-key override during simulation (MixinClientPlayerEntity#isKeyDown)', () => {
+    const bot = makeBot(new Vec3(0.5, 64, 0.5))
+    const observed: Array<{ sprint: boolean | undefined; isSprinting: boolean }> = []
+    bot.physics.simulatePlayer = vi.fn((state: any) => {
+      observed.push({ sprint: state.control?.sprint, isSprinting: state.isSprinting })
+      return state
+    })
+    const extension = installPhysicsExtension(bot, null)
+    extension.setSprintKeyOverride(() => true)
+
+    const state = makeState(bot, { forward: true, sprint: false })
+    const originalControl = state.control
+    bot.physics.simulatePlayer(state, makeWorld(() => false))
+
+    // PathingBehavior answered the sprint key query with true: both the pre-simulation sprint
+    // state and the control passed to prismarine-physics see the key as held.
+    expect(state.isSprinting).toBe(true)
+    expect(observed[0]).toEqual({ sprint: true, isSprinting: true })
+    expect(state.control).toBe(originalControl)
+    expect(bot.entity.isSprinting).toBe(true)
+
+    // Override false turns sprint off even while the real key is held.
+    extension.setSprintKeyOverride(() => false)
+    const held = makeState(bot, { forward: true, sprint: true })
+    bot.physics.simulatePlayer(held, makeWorld(() => false))
+    expect(held.isSprinting).toBe(false)
+    expect(bot.entity.isSprinting).toBe(false)
+
+    // Override null falls back to the real control state.
+    extension.setSprintKeyOverride(() => null)
+    const fallback = makeState(bot, { forward: true, sprint: true })
+    bot.physics.simulatePlayer(fallback, makeWorld(() => false))
+    expect(fallback.isSprinting).toBe(true)
+    expect(bot.entity.isSprinting).toBe(true)
+  })
+
   it('falls back to direct entity assignment when bot.look is unavailable', () => {
     const bot = makeBot()
     delete bot.look

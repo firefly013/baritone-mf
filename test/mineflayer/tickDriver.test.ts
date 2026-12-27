@@ -60,9 +60,14 @@ function createHarness () {
   const settings = new Settings()
   settings.allowSwimming.value = true
 
-  const listeners: Array<{ onTick?(e: TickEvent): void; onPostTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }> = []
+  const listeners: Array<{
+    onTick?(e: TickEvent): void
+    onPostTick?(e: TickEvent): void
+    onPlayerUpdate?(e: PlayerUpdateEvent): void
+    onPlayerSprintState?(e: { setState(v: boolean): void; getState(): boolean | null }): void
+  }> = []
   const gameEventHandler = {
-    registerEventListener (l: { onTick?(e: TickEvent): void; onPostTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }) {
+    registerEventListener (l: (typeof listeners)[number]) {
       listeners.push(l)
     },
     onTick (e: TickEvent): void {
@@ -81,6 +86,11 @@ function createHarness () {
       events.push(`playerUpdate:${e.getState()}`)
       for (const l of [...listeners]) {
         l.onPlayerUpdate?.(e)
+      }
+    },
+    onPlayerSprintState (e: { setState(v: boolean): void; getState(): boolean | null }): void {
+      for (const l of [...listeners]) {
+        l.onPlayerSprintState?.(e)
       }
     }
   }
@@ -108,8 +118,15 @@ function createHarness () {
   }
   const originalPreTick = controlManager.preTick
 
+  let currentSprinting = false
   const pathingBehavior = {
     isPathing: () => pathing,
+    getCurrent: () => (pathing ? { isSprinting: () => currentSprinting } : null),
+    onPlayerSprintState (e: { setState(v: boolean): void }): void {
+      if (pathing && currentSprinting !== undefined) {
+        e.setState(currentSprinting)
+      }
+    },
     onTick (_e: TickEvent): void {
       events.push('pathing.onTick')
       // Upstream PathingBehavior.onTick calls preTick itself; tickDriver must not run it twice.
@@ -159,7 +176,8 @@ function createHarness () {
     bot,
     getAttachedExtension: () => attachedExtension,
     isDeferred: () => deferredBlockActions,
-    setPathing: (value: boolean) => { pathing = value }
+    setPathing: (value: boolean) => { pathing = value },
+    setSprinting: (value: boolean) => { currentSprinting = value }
   }
 }
 
@@ -210,13 +228,46 @@ describe('installTickDriver', () => {
     expect(h.getAttachedExtension()).toBe(ext)
     expect(h.bot.physics.simulatePlayer).not.toBe(undefined)
 
-    // MixinEntity.allowSwimStart equivalent: pathing + allowSwimming lets a surface swimmer latch
+    // MixinEntity.allowSwimStart equivalent: pathing + PathExecutor sprinting + allowSwimming
+    // lets a surface swimmer latch (PathingBehavior answers the sprint key query true).
+    h.setSprinting(true)
     const state = makeSimState(h.bot)
     h.bot.physics.simulatePlayer(state, createFakeWorld())
     expect(h.bot.entity.isSwimming).toBe(true)
     expect(h.bot.entity.pose).toBe('swimming')
 
     h.setPathing(false)
+    handle.uninstall()
+  })
+
+  it('wires PathingBehavior#onPlayerSprintState as the sprint-key override (MixinClientPlayerEntity)', () => {
+    const h = createHarness()
+    const handle = installTickDriver(h.baritone as any, h.bot)
+
+    // PathExecutor reports sprinting -> vanilla sees the sprint key held even though control.sprint
+    // is false (InputOverrideHandler clears the forced SPRINT key in PathExecutor#shouldSprintNextTick).
+    h.setSprinting(true)
+    const sprintingState = makeSimState(h.bot)
+    sprintingState.control.sprint = false
+    h.bot.physics.simulatePlayer(sprintingState, createFakeWorld())
+    expect(sprintingState.isSprinting).toBe(true)
+    expect(h.bot.entity.isSprinting).toBe(true)
+
+    // PathExecutor not sprinting -> the query is answered false, not the real key.
+    h.setSprinting(false)
+    const idleState = makeSimState(h.bot)
+    idleState.control.sprint = true
+    h.bot.physics.simulatePlayer(idleState, createFakeWorld())
+    expect(idleState.isSprinting).toBe(false)
+    expect(h.bot.entity.isSprinting).toBe(false)
+
+    // Not pathing -> event.state stays null and the real control key is used.
+    h.setPathing(false)
+    const manualState = makeSimState(h.bot)
+    h.bot.physics.simulatePlayer(manualState, createFakeWorld())
+    expect(manualState.isSprinting).toBe(true)
+    expect(h.bot.entity.isSprinting).toBe(true)
+
     handle.uninstall()
   })
 

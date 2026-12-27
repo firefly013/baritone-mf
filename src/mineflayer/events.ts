@@ -5,7 +5,8 @@ import { EventState } from '../api/event/events/type/EventState'
 import { ChunkEvent, ChunkEventType } from '../api/event/events/ChunkEvent'
 import { WorldEvent } from '../api/event/events/WorldEvent'
 import { PacketEvent } from '../api/event/events/PacketEvent'
-import { captureChunk, chunkCoordsFromCorner, toBlockChangeEvent } from './worldBridge'
+import { captureChunk, chunkCoordsFromCorner, toBlockChangeEvent, toChunkEvent } from './worldBridge'
+import { ChatEvent } from '../api/event/events/ChatEvent'
 import type { InitWorldOptions } from '../cache/WorldProvider'
 import type { GameEventHandler } from '../event/GameEventHandler'
 import type { ChunkSnapshot } from '../utils/WorldView'
@@ -107,6 +108,36 @@ function loadedChunkCoords (bot: Bot): Array<{ chunkX: number; chunkZ: number }>
 
 function snapshotKey (chunkX: number, chunkZ: number): string {
   return `${chunkX},${chunkZ}`
+}
+
+export type ChatControlEventTarget = Pick<GameEventHandler, 'onSendChatMessage'>
+
+/**
+ * Optional chat command wiring (plugin option chatControl): intercepts bot.chat before the
+ * message is sent, dispatches ChatEvent, and skips the send when the event is cancelled
+ * (ExampleBaritoneControl cancels messages that were handled as Baritone commands). This is the
+ * headless equivalent of upstream's MixinClientPlayNetHandler chat-send hook.
+ */
+export function wireChatControl (bot: Bot, events: ChatControlEventTarget): () => void {
+  const target = bot as unknown as { chat?: (message: string) => unknown }
+  const original = typeof target.chat === 'function' ? target.chat : null
+  if (original === null) {
+    return () => {}
+  }
+  const wrapped = (message: string): unknown => {
+    const event = new ChatEvent(String(message))
+    events.onSendChatMessage(event)
+    if (event.isCancelled()) {
+      return undefined
+    }
+    return original.call(bot, message)
+  }
+  target.chat = wrapped
+  return () => {
+    if (target.chat === wrapped) {
+      target.chat = original
+    }
+  }
 }
 
 /**

@@ -82,7 +82,8 @@ export function createFakeBot (options: FakeBotOptions = {}): FakeBot {
     const column: FakeColumn = {
       minY: game.minY ?? -64,
       worldHeight: game.height ?? 384,
-      getBlockStateId: (pos: Vec3) => stateAt(pos.x, pos.y, pos.z)
+      // prismarine-chunk passes chunk-local x/z (0..15) and absolute y
+      getBlockStateId: (pos: Vec3) => stateAt((cx << 4) + pos.x, pos.y, (cz << 4) + pos.z)
     }
     columns.set(keyOf(cx, cz), column)
     return column

@@ -144,7 +144,7 @@ function captureChunkUncached (bot: Bot, chunkX: number, chunkZ: number): ChunkS
     const worldY = minY + y
     for (let z = 0; z < 16; z++) {
       for (let x = 0; x < 16; x++) {
-        pos.set(baseX + x, worldY, baseZ + z)
+        pos.set(x, worldY, z)
         states[index++] = column.getBlockStateId(pos) & 0xffff
       }
     }
@@ -206,7 +206,9 @@ export class MineflayerLoadedChunkSource implements LoadedChunkSource {
       return BlockState.fromStateId(data.get(index) & 0xffff)
     }
 
-    this.scratch.set(x, y, z)
+    // prismarine-chunk 1.18+ ChunkColumn#getBlockStateId expects chunk-local x/z and absolute y
+    // (prismarine-world masks via posInChunk); absolute coordinates read wrong blocks.
+    this.scratch.set(x & 15, y, z & 15)
     return BlockState.fromStateId(column.getBlockStateId(this.scratch) & 0xffff)
   }
 }
