@@ -14,6 +14,10 @@ export interface EntityLike {
   getEyeHeight(pose?: string): number
   getBoundingBox(): AABB
   getName(): string
+  /** Registry id of this entity's type (vanilla EntityType key), e.g. "minecraft:zombie". */
+  getType?(): string
+  /** Mirrors `entity instanceof LivingEntity` (players and mobs). */
+  isLiving?(): boolean
   isSneaking?(): boolean
   getWidth?(): number
   getHeight?(): number

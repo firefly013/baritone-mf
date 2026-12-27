@@ -216,7 +216,11 @@ class FakeHost implements IBaritoneCommandHost {
   readonly saveCalls: string[] = []
   commandManager: CommandManager | undefined
 
-  getGetToBlockProcess?: () => { getToBlock(destination: BlockOptionalMeta): void }
+  getGetToBlockProcess?: () => {
+    getToBlock(destination: BlockOptionalMeta): void
+    isActive(): boolean
+    blacklistClosest(): boolean
+  }
   getBuilderProcess?: () => { isPaused(): boolean, resume(): void }
   getWorldScanner?: () => { repack(ctx: IPlayerContext): number }
 
@@ -360,6 +364,17 @@ describe('CommandManager registration and dispatch', () => {
       'eta',
       'version',
       'forcecancel',
+      'mine',
+      'explore',
+      'follow',
+      'farm',
+      'come',
+      'thisway', 'forward',
+      'find',
+      'pickup',
+      'click',
+      'explorefilter',
+      'blacklist',
       'pause', 'p', 'paws',
       'resume', 'r', 'unpause', 'unpaws',
       'paused',
@@ -513,7 +528,9 @@ describe('goto and goal commands', () => {
     const { host, manager } = setup()
     const calls: BlockOptionalMeta[] = []
     host.getGetToBlockProcess = () => ({
-      getToBlock: (destination: BlockOptionalMeta) => calls.push(destination)
+      getToBlock: (destination: BlockOptionalMeta) => calls.push(destination),
+      isActive: () => true,
+      blacklistClosest: () => true
     })
 
     manager.execute('goto stone')
@@ -795,7 +812,7 @@ describe('help, version, proc, eta', () => {
     expect(first).toContain('goto - Go to a coordinate or block')
     expect(first).toContain('path - Start heading towards the goal')
     expect(first).toContain('proc - View process state information')
-    expect(first).toContain('<< | >> 1/2')
+    expect(first).toContain('<< | >> 1/4')
 
     host.logs.length = 0
     manager.execute('help 2')
@@ -803,12 +820,33 @@ describe('help, version, proc, eta', () => {
     expect(second).toContain('eta - View the current ETA')
     expect(second).toContain('version - View the Baritone version')
     expect(second).toContain('forcecancel - Force cancel')
-    expect(second).toContain('pause - Pauses Baritone until you use resume')
-    expect(second).toContain('resume - Resumes Baritone after a pause')
-    expect(second).toContain('paused - Tells you if Baritone is paused')
-    expect(second).toContain('cancel - Cancel what Baritone is currently doing')
-    expect(second).toContain('--')
-    expect(second).toContain('<< | >> 2/2')
+    expect(second).toContain('mine - Mine some blocks')
+    expect(second).toContain('explore - Explore things')
+    expect(second).toContain('follow - Follow entity things')
+    expect(second).toContain('farm - Farm nearby crops')
+    expect(second).toContain('come - Start heading towards your camera')
+    expect(second).toContain('<< | >> 2/4')
+
+    host.logs.length = 0
+    manager.execute('help 3')
+    const third = texts(host)
+    expect(third).toContain('thisway - Travel in your current direction')
+    expect(third).toContain('find - Find positions of a certain block')
+    expect(third).toContain('pickup - Pickup items')
+    expect(third).toContain('click - Open click')
+    expect(third).toContain('explorefilter - Explore chunks from a json')
+    expect(third).toContain('blacklist - Blacklist closest block')
+    expect(third).toContain('pause - Pauses Baritone until you use resume')
+    expect(third).toContain('resume - Resumes Baritone after a pause')
+    expect(third).toContain('<< | >> 3/4')
+
+    host.logs.length = 0
+    manager.execute('help 4')
+    const fourth = texts(host)
+    expect(fourth).toContain('paused - Tells you if Baritone is paused')
+    expect(fourth).toContain('cancel - Cancel what Baritone is currently doing')
+    expect(fourth).toContain('--')
+    expect(fourth).toContain('<< | >> 4/4')
   })
 
   it('help <command> prints the upstream long description lines', () => {
@@ -843,7 +881,7 @@ describe('help, version, proc, eta', () => {
     host.logs.length = 0
     manager.execute('help 99')
     expect(texts(host)).toContain(
-      'Error at argument #1: Expected a valid page (1-2), but got 99 instead'
+      'Error at argument #1: Expected a valid page (1-4), but got 99 instead'
     )
 
     host.logs.length = 0

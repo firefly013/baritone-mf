@@ -223,6 +223,11 @@ export class MineflayerPlayer implements PlayerLike {
     return 180 - this.bot.entity.yaw * TO_DEG
   }
 
+  getYHeadRot (): number {
+    // Mineflayer tracks a single yaw for the local player; the server uses it as head yaw.
+    return this.getYRot()
+  }
+
   getXRot (): number {
     // mineflayer pitch is positive up; Minecraft XRot is positive down
     return -this.bot.entity.pitch * TO_DEG

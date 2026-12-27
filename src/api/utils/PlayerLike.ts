@@ -63,6 +63,8 @@ export interface PlayerLike {
   setSprinting(sprinting: boolean): void
   getYRot(): number
   getXRot(): number
+  /** Vanilla LivingEntity#getYHeadRot; adapters without separate head yaw fall back to getYRot. */
+  getYHeadRot?(): number
   setYRot(yRot: number): void
   setXRot(xRot: number): void
   yRotO: number

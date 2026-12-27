@@ -26,6 +26,18 @@ const ENTITY_DEFAULT_WIDTH = 0.6
 const ENTITY_DEFAULT_HEIGHT = 1.8
 const ENTITY_DEFAULT_EYE_HEIGHT = 1.62
 
+// minecraft-data entity categories that are LivingEntity instances in vanilla.
+const LIVING_ENTITY_TYPES = new Set([
+  'player',
+  'mob',
+  'hostile',
+  'passive',
+  'animal',
+  'ambient',
+  'water_creature',
+  'living'
+])
+
 class MineflayerEntity implements EntityLike {
   private readonly entity: Record<string, any>
 
@@ -68,8 +80,22 @@ class MineflayerEntity implements EntityLike {
     return this.entity.username ?? this.entity.name ?? ''
   }
 
+  getType (): string {
+    const name: string = this.entity.name ?? 'unknown'
+    return name.includes(':') ? name : `minecraft:${name}`
+  }
+
+  isLiving (): boolean {
+    return LIVING_ENTITY_TYPES.has(this.entity.type)
+  }
+
   isSneaking (): boolean {
     return this.entity.crouching === true || this.entity.isSneaking === true
+  }
+
+  toString (): string {
+    const position = this.position
+    return `Entity{type=${this.getType()},name=${this.getName()},x=${position.x},y=${position.y},z=${position.z}}`
   }
 }
 
