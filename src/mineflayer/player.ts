@@ -8,6 +8,7 @@ import { BlockState } from '../utils/BlockState'
 import type {
   AbilitiesLike,
   EffectInstanceLike,
+  EquipmentSlot,
   FoodDataLike,
   InventoryLike,
   ItemLike,
@@ -18,6 +19,11 @@ const TO_DEG = 180 / Math.PI
 const TO_RAD = Math.PI / 180
 const QUICK_BAR_START = 36
 const OFFHAND_SLOT = 45
+// Vanilla player inventory armor slots in mineflayer's raw slot layout.
+const ARMOR_HEAD_SLOT = 5
+const ARMOR_CHEST_SLOT = 6
+const ARMOR_LEGS_SLOT = 7
+const ARMOR_FEET_SLOT = 8
 const MAX_AIR_SUPPLY = 300
 // mineflayer stores bot.oxygenLevel = round(air_supply / 15), so air supply in ticks is * 15.
 const AIR_SUPPLY_SCALE = 15
@@ -111,6 +117,11 @@ class MineflayerInventory implements InventoryLike {
   getItem (slot: number): ItemLike {
     const items = this.items
     return items[slot] ?? EMPTY_ITEM
+  }
+
+  /** Raw mineflayer inventory slot index (armor 5..8, offhand 45, hotbar 36..44). */
+  getSlot (slot: number): ItemLike {
+    return toItemLike(this.rawSlots()[slot])
   }
 }
 
@@ -387,6 +398,23 @@ export class MineflayerPlayer implements PlayerLike {
 
   getItemInHand (): ItemLike {
     return this.inventory.getItem(this.inventory.selected)
+  }
+
+  getItemBySlot (slot: EquipmentSlot): ItemLike {
+    switch (slot) {
+      case 'mainhand':
+        return this.getItemInHand()
+      case 'offhand':
+        return this.inventory.getSlot(OFFHAND_SLOT)
+      case 'head':
+        return this.inventory.getSlot(ARMOR_HEAD_SLOT)
+      case 'chest':
+        return this.inventory.getSlot(ARMOR_CHEST_SLOT)
+      case 'legs':
+        return this.inventory.getSlot(ARMOR_LEGS_SLOT)
+      case 'feet':
+        return this.inventory.getSlot(ARMOR_FEET_SLOT)
+    }
   }
 
   isHandsBusy (): boolean {

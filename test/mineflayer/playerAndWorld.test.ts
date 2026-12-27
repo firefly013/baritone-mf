@@ -124,6 +124,31 @@ describe('MineflayerPlayer', () => {
     expect(player.getItemInHand().isEmpty()).toBe(true)
   })
 
+  it('maps equipment slots through getItemBySlot', () => {
+    const slots = new Array(46).fill(null)
+    slots[5] = { type: 10, name: 'diamond_helmet', count: 1 }
+    slots[6] = { type: 11, name: 'iron_chestplate', count: 1 }
+    slots[7] = { type: 12, name: 'leather_leggings', count: 1 }
+    slots[8] = { type: 13, name: 'golden_boots', count: 1, enchants: [{ name: 'frost_walker', lvl: 2 }] }
+    slots[36] = { type: 14, name: 'dirt', count: 5 }
+    slots[38] = { type: 15, name: 'diamond_sword', count: 1 }
+    slots[45] = { type: 16, name: 'shield', count: 1 }
+    const bot = makeBot({ slots })
+    ;(bot as any).quickBarSlot = 2
+    const player = new MineflayerPlayer(bot)
+    expect(player.getItemBySlot('head').name).toBe('diamond_helmet')
+    expect(player.getItemBySlot('chest').name).toBe('iron_chestplate')
+    expect(player.getItemBySlot('legs').name).toBe('leather_leggings')
+    expect(player.getItemBySlot('feet').name).toBe('golden_boots')
+    expect(player.getItemBySlot('feet').enchantments).toEqual([{ name: 'frost_walker', level: 2 }])
+    expect(player.getItemBySlot('mainhand').name).toBe('diamond_sword')
+    expect(player.getItemBySlot('offhand').name).toBe('shield')
+    const emptyPlayer = new MineflayerPlayer(makeBot())
+    expect(emptyPlayer.getItemBySlot('head').isEmpty()).toBe(true)
+    expect(emptyPlayer.getItemBySlot('mainhand').isEmpty()).toBe(true)
+    expect(emptyPlayer.getItemBySlot('offhand').isEmpty()).toBe(true)
+  })
+
   it('reads effects and attribute values', () => {
     const bot = makeBot({ entity: { effects: { 3: { amplifier: 1 } }, attributes: { 'minecraft:movement_speed': { value: 0.1, modifiers: [{ operation: 0, amount: 0.02 }] } } } })
     const player = new MineflayerPlayer(bot)

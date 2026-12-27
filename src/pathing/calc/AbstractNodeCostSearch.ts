@@ -49,6 +49,20 @@ export abstract class AbstractNodeCostSearch implements IPathFinder {
 
   protected cancelRequested = false
 
+  /**
+   * Optional shared cancellation flag (Int32Array of length 1 over a SharedArrayBuffer),
+   * polled by the search loop so the main thread can cancel a synchronous worker search.
+   */
+  cancelFlag?: Int32Array
+
+  /**
+   * Optional progress notification hook. AStarPathFinder invokes it when the best-so-far
+   * node for coefficient[0] improves, batched by its 64-node time-check interval.
+   */
+  progressCallback?: () => void
+
+  private lastErrorValue: string | null = null
+
   /** @see <a href="https://docs.google.com/document/d/1WVHHXKXFdCR1Oz__KtK8sFqyvSwJN_H4lftkHFgmzlc/edit">here</a> */
   protected static readonly COEFFICIENTS: readonly number[] = [1.5, 2, 2.5, 3, 4, 5, 10]
 
@@ -86,6 +100,15 @@ export abstract class AbstractNodeCostSearch implements IPathFinder {
     this.cancelRequested = true
   }
 
+  protected isCancelledExternally (): boolean {
+    return this.cancelFlag !== undefined && Atomics.load(this.cancelFlag, 0) !== 0
+  }
+
+  /** Message of the exception that caused the last calculate() to return EXCEPTION, if any. */
+  getLastError (): string | null {
+    return this.lastErrorValue
+  }
+
   calculate (primaryTimeout: number, failureTimeout: number): PathCalculationResult {
     if (this.isFinishedFlag) {
       throw new Error('Path finder cannot be reused!')
@@ -120,6 +143,7 @@ export abstract class AbstractNodeCostSearch implements IPathFinder {
         return new PathCalculationResult(PathCalculationResultType.SUCCESS_SEGMENT, path)
       }
     } catch (e) {
+      this.lastErrorValue = e instanceof Error ? e.message : String(e)
       // Upstream logs via Helper.logDirect and prints the stack trace; surface on stderr instead.
       console.error('Pathing exception: ' + String(e))
       if (e instanceof Error && e.stack !== undefined) {

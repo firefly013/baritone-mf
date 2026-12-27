@@ -88,7 +88,7 @@ export interface PlayerLike {
   getAttributeValue(attribute: string): number
   getItemInHand(): ItemLike
   /** Upstream LocalPlayer#getItemBySlot(EquipmentSlot); adapters supply armor/offhand equipment. */
-  getItemBySlot?(slot: EquipmentSlot): ItemLike
+  getItemBySlot?(slot: EquipmentSlot): ItemLike | null
   isHandsBusy(): boolean
   swing(): void
   isCreative(): boolean

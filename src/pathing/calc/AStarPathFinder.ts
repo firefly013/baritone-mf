@@ -66,6 +66,7 @@ export class AStarPathFinder extends AbstractNodeCostSearch {
     const primaryTimeoutTime = startTime + (slowPath ? settings.slowPathTimeoutMS.value : primaryTimeout)
     const failureTimeoutTime = startTime + (slowPath ? settings.slowPathTimeoutMS.value : failureTimeout)
     let failing = true
+    let progressDirty = false
     let numNodes = 0
     let numMovementsConsidered = 0
     let numEmptyChunk = 0
@@ -75,8 +76,12 @@ export class AStarPathFinder extends AbstractNodeCostSearch {
     const pathingMaxChunkBorderFetch = settings.pathingMaxChunkBorderFetch.value
     const minimumImprovement = settings.minimumImprovementRepropagation.value ? AbstractNodeCostSearch.MIN_IMPROVEMENT : 0
     const allMoves = Moves.values()
-    while (!openSet.isEmpty() && numEmptyChunk < pathingMaxChunkBorderFetch && !this.cancelRequested) {
+    while (!openSet.isEmpty() && numEmptyChunk < pathingMaxChunkBorderFetch && !this.cancelRequested && !this.isCancelledExternally()) {
       if ((numNodes & (timeCheckInterval - 1)) === 0) { // only call this once every 64 nodes (about half a millisecond)
+        if (progressDirty) {
+          progressDirty = false
+          this.progressCallback?.()
+        }
         const now = Date.now() // since nanoTime is slow on windows (takes many microseconds)
         if (now - failureTimeoutTime >= 0 || (!failing && now - primaryTimeoutTime >= 0)) {
           break
@@ -165,6 +170,9 @@ export class AStarPathFinder extends AbstractNodeCostSearch {
             if (bestHeuristicSoFar[i]! - heuristic > minimumImprovement) {
               bestHeuristicSoFar[i] = heuristic
               this.bestSoFar[i] = neighbor
+              if (i === 0) {
+                progressDirty = true
+              }
               if (failing && this.getDistFromStartSq(neighbor) > AbstractNodeCostSearch.MIN_DIST_PATH * AbstractNodeCostSearch.MIN_DIST_PATH) {
                 failing = false
               }
@@ -175,7 +183,9 @@ export class AStarPathFinder extends AbstractNodeCostSearch {
     }
     this.numNodesConsidered = numNodes
     this.numMovementsConsidered = numMovementsConsidered
-    if (this.cancelRequested) {
+    if (this.cancelRequested || this.isCancelledExternally()) {
+      // Mark cancelRequested so calculate() reports CANCELLATION instead of FAILURE.
+      this.cancelRequested = true
       return null
     }
     this.logDebug(numMovementsConsidered + ' movements considered')
