@@ -6,8 +6,13 @@
 //   1. steer state.yaw/pitch with Baritone's look target (equivalent to RotationMoveEvent),
 //   2. maintain the 1.21.4 swimming flag / pose / eye height / underwater / fluid height fields
 //      on bot.entity so Baritone's allowSwimming & waterline code has the same data as vanilla,
-//   3. patch the prismarine-physics water travel numbers to the 1.21.4 vanilla ones.
+//   3. patch the prismarine-physics water travel numbers to the 1.21.4 vanilla ones,
+//   4. translate a fresh jump press while airborne with an equipped elytra into the vanilla
+//      start_fall_flying entity_action + fall-flying state (LocalPlayer.aiStep bridge), which
+//      mineflayer's physics plugin never sends; Baritone's elytraAutoJump takeoff relies on it.
 // Vanilla references (Mojang/Yarn 1.21.4):
+//   LocalPlayer.aiStep / Player.tryToStartFallFlying / Player.canGlide /
+//   LivingEntity.canGlide / LivingEntity.canGlideUsing / LivingEntity.onClimbable,
 //   Entity.baseTick / updateWaterState / checkWaterState / updateSubmergedInWaterState /
 //   updateSwimming (baritone MixinEntity.allowSwimStart redirects isUnderWater there),
 //   Player.updatePlayerPose / getBaseDimensions (POSE_DIMENSIONS eye heights 0.4 / 1.27 / 1.62),
@@ -89,6 +94,7 @@ interface WorldLike {
 }
 
 interface EntityLike {
+  id?: number
   position: Vec3
   velocity: Vec3
   yaw: number
@@ -104,11 +110,13 @@ interface EntityLike {
   isSprinting?: boolean
   isSneaking?: boolean
   crouching?: boolean
+  flying?: boolean
   elytraFlying?: boolean
   pose?: string
   waterHeight?: number
   lavaHeight?: number
   fluidHeight?: { water: number; lava: number }
+  effects?: Record<string, unknown>
   vehicle?: unknown
   attributes?: Record<string, unknown>
 }
@@ -132,6 +140,11 @@ export interface PhysicsBotLike {
   }
   vehicle?: unknown
   inventory?: { slots?: unknown[] }
+  getEquipmentDestSlot?(destination: string): number
+  abilities?: { flying?: boolean; mayFly?: boolean }
+  game?: { gameMode?: string }
+  _client?: { write?: (name: string, params: Record<string, unknown>) => unknown }
+  elytraFly?: () => unknown
 }
 
 interface PhysicsStateLike {
@@ -1014,6 +1027,143 @@ function prismarineIsInWater (world: WorldLike, pos: VecLike, playerHeight: numb
   return false
 }
 
+let cachedLevitationEffectId: number | null | undefined
+
+function levitationEffectId (): number | null {
+  if (cachedLevitationEffectId === undefined) {
+    const registry = registryFactory('1.21.4') as unknown as {
+      effectsByName?: Record<string, { id?: number } | undefined>
+    }
+    cachedLevitationEffectId =
+      registry.effectsByName?.Levitation?.id ?? registry.effectsByName?.levitation?.id ?? null
+  }
+  return cachedLevitationEffectId
+}
+
+/**
+ * Player abilities.flying: prismarine-physics' PlayerState does not copy it, mineflayer's
+ * abilities plugin mirrors it onto bot.entity.flying and bot.abilities.flying. Accept all three
+ * so vanilla's `!abilities.flying` checks (canGlide, isAffectedByFluids jump gating, pose) work.
+ */
+function isFlyingState (state: PhysicsStateLike, bot: PhysicsBotLike): boolean {
+  return state.flying === true || bot.entity.flying === true || bot.abilities?.flying === true
+}
+
+/**
+ * LivingEntity.hasEffect(MobEffects.LEVITATION). PlayerState already exposes state.levitation
+ * (amplifier + 1), but some callers/fakes only populate bot.entity.effects, so check both.
+ */
+function hasLevitationEffect (state: PhysicsStateLike, bot: PhysicsBotLike): boolean {
+  if ((finiteNumber(state.levitation) ?? 0) > 0) return true
+  const effects = bot.entity.effects
+  if (effects === null || effects === undefined || typeof effects !== 'object') return false
+  const effectId = levitationEffectId()
+  for (const [key, raw] of Object.entries(effects)) {
+    if (raw === null || raw === undefined) continue
+    if (key === 'levitation' || key === 'Levitation') return true
+    if (effectId !== null && Number(key) === effectId) return true
+    if (typeof raw === 'object') {
+      const record = raw as Record<string, unknown>
+      if (effectId !== null && record.id === effectId) return true
+      if (typeof record.name === 'string' && record.name.toLowerCase() === 'levitation') return true
+    }
+  }
+  return false
+}
+
+function chestSlotFor (bot: PhysicsBotLike): number {
+  const getDest = bot.getEquipmentDestSlot
+  if (typeof getDest === 'function') {
+    try {
+      const slot = getDest.call(bot, 'torso')
+      if (typeof slot === 'number' && Number.isFinite(slot) && slot >= 0) return slot
+    } catch {
+      // Fall back to the standard mineflayer inventory chest slot index.
+    }
+  }
+  return 6
+}
+
+/**
+ * ItemStack.nextDamageWillBreak (1.21.4): damageable items cannot start gliding when one point
+ * of durability remains. 1.21.4 item stacks carry damage in the data component map, exposed via
+ * prismarine-item's durabilityUsed getter; raw item shapes may use a damage field instead.
+ */
+function itemNextDamageWillBreak (item: unknown): boolean {
+  if (item === null || item === undefined || typeof item !== 'object') return false
+  const record = item as Record<string, unknown>
+  const maxDurability = finiteNumber(record.maxDurability)
+  if (maxDurability === undefined || maxDurability <= 0) return false
+  let damage: number | undefined
+  try {
+    damage = finiteNumber(record.durabilityUsed)
+  } catch {
+    // Unreadable component-map getter; the raw damage fallback below still applies.
+  }
+  if (damage === undefined) damage = finiteNumber(record.damage)
+  return damage !== undefined && damage >= maxDurability - 1
+}
+
+/**
+ * LivingEntity.canGlideUsing + Player.canGlide(equipment): the chest slot holds an elytra
+ * (GLIDER data component + EQUIPPABLE slot chest in 1.21.4) that is not about to break.
+ */
+function hasGliderInChest (bot: PhysicsBotLike): boolean {
+  const slots = bot.inventory?.slots
+  if (!Array.isArray(slots)) return false
+  const item = slots[chestSlotFor(bot)]
+  if (item === null || item === undefined || typeof item !== 'object') return false
+  if ((item as { name?: unknown }).name !== 'elytra') return false
+  return !itemNextDamageWillBreak(item)
+}
+
+// Vanilla 1.21.4 #minecraft:climbable block tag.
+const CLIMBABLE_BLOCK_NAMES: ReadonlySet<string> = new Set([
+  'ladder',
+  'vine',
+  'scaffolding',
+  'weeping_vines',
+  'weeping_vines_plant',
+  'twisting_vines',
+  'twisting_vines_plant',
+  'cave_vines',
+  'cave_vines_plant'
+])
+
+function blockBooleanProperty (block: BlockLike, name: string): boolean {
+  if (typeof block.getProperties === 'function') {
+    try {
+      const properties = block.getProperties()
+      const value = properties?.[name]
+      if (value === true || value === 'true') return true
+      if (value === false || value === 'false') return false
+    } catch {
+      // Unreadable block properties; fall through to the flat block fields.
+    }
+  }
+  if (name === 'waterlogged' && typeof block.isWaterlogged === 'boolean') return block.isWaterlogged
+  return false
+}
+
+/**
+ * LivingEntity.onClimbable (1.21.4): block at the entity's block position is in #climbable, or is
+ * an open trapdoor with a ladder directly below sharing its waterlogged state. Player.onClimbable
+ * returns false while abilities.flying, which is checked separately before calling this.
+ */
+function isClimbableAt (world: WorldLike, pos: VecLike): boolean {
+  const x = Math.floor(pos.x)
+  const y = Math.floor(pos.y)
+  const z = Math.floor(pos.z)
+  const block = world.getBlock(new Vec3(x, y, z))
+  if (block === null || block === undefined) return false
+  const name = typeof block.name === 'string' ? block.name : ''
+  if (CLIMBABLE_BLOCK_NAMES.has(name)) return true
+  if (!name.endsWith('_trapdoor') || !blockBooleanProperty(block, 'open')) return false
+  const below = world.getBlock(new Vec3(x, y - 1, z))
+  if (below === null || below === undefined || below.name !== 'ladder') return false
+  return blockBooleanProperty(below, 'waterlogged') === blockBooleanProperty(block, 'waterlogged')
+}
+
 interface BotPhysicsLike {
   simulatePlayer(state: PhysicsStateLike, world: WorldLike): PhysicsStateLike
   [key: string]: unknown
@@ -1031,6 +1181,11 @@ class PhysicsExtensionImpl implements PhysicsExtension {
   private sprintKeyOverride: (() => boolean | null) | null = null
   private lastWorld: WorldLike | null = null
   private autoApply = true
+  /**
+   * Previous tick's effective jump key state, mirroring LocalPlayer.aiStep's pre-input.tick()
+   * keyPresses.jump() snapshot: fall-flying starts only on a fresh jump press, not a held key.
+   */
+  private previousJumpHeld = false
   private readonly physicsTickListener = (): void => {
     if (!this.autoApply) {
       return
@@ -1218,6 +1373,99 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     return this.lookTargetProvider?.() ?? null
   }
 
+  /**
+   * Vanilla 1.21.4 LocalPlayer.aiStep (verified against the 1.21.4 client jar):
+   *   jumpBefore = input.keyPresses.jump()
+   *   input.tick() // polls the new key state
+   *   ... creative flight toggle sets flightToggled ...
+   *   if (input.keyPresses.jump() && !flightToggled && !jumpBefore && !onClimbable()
+   *       && tryToStartFallFlying()) send ServerboundPlayerCommandPacket START_FALL_FLYING
+   * Player.tryToStartFallFlying: !isFallFlying() && canGlide() && !isInWater()
+   * Player.canGlide: !abilities.flying && super.canGlide()
+   * LivingEntity.canGlide: !onGround() && !isPassenger() && !hasEffect(LEVITATION)
+   *   && any equipment slot has a glider item that is not about to break
+   * (no lava check exists in vanilla; jumpTriggerTime only gates the creative double-tap
+   * flight toggle, not fall-flying itself).
+   *
+   * Mineflayer's physics plugin never translates control.jump into this entity_action packet,
+   * so Baritone's ElytraProcess START_FLYING auto-jump (forced JUMP while falling) cannot take
+   * off without this bridge.
+   */
+  private maybeStartFallFlying (
+    state: PhysicsStateLike,
+    world: WorldLike | null,
+    control: NonNullable<PhysicsStateLike['control']>,
+    touchingWater: boolean,
+    hasVehicle: boolean,
+    pos: VecLike
+  ): boolean {
+    const bot = this.bot
+    const entity = bot.entity
+    const jumpHeld = Boolean(control.jump)
+    const jumpBefore = this.previousJumpHeld
+    this.previousJumpHeld = jumpHeld
+    if (!jumpHeld || jumpBefore) return false
+    // Spectator always-flying mode cannot start fall flying (LocalPlayer sets abilities.flying
+    // on the tick it observes isAlwaysFlying()).
+    if (bot.game?.gameMode === 'spectator') return false
+    if (state.elytraFlying === true || entity.elytraFlying === true) return false
+    if (state.onGround === true) return false
+    if (hasVehicle) return false
+    if (touchingWater || state.isInWater === true || entity.isInWater === true) return false
+    if (isFlyingState(state, bot)) return false
+    if (hasLevitationEffect(state, bot)) return false
+    if (!hasGliderInChest(bot)) return false
+    if (world !== null && isClimbableAt(world, pos)) return false
+
+    // Player.startFallFlying sets shared flag 7 (fall flying) before movement in the same tick.
+    // Send the vanilla entity_action packet first: mineflayer's bot.elytraFly refuses to run if
+    // entity.elytraFlying is already true.
+    this.sendStartFallFlying(entity)
+    state.elytraFlying = true
+    // prismarine-physics' elytra branch requires elytraEquipped, which PlayerState computes from
+    // slots[6]; keep it consistent with the elytra we just verified in the chest slot.
+    state.elytraEquipped = true
+    entity.elytraFlying = true
+    return true
+  }
+
+  /**
+   * Send ServerboundPlayerCommandPacket START_FALL_FLYING. Prefer mineflayer's bot.elytraFly
+   * (same protocol packet), falling back to a direct entity_action write when the bot is a fake
+   * without elytraFly or when elytraFly rejects before writing. Exactly one of the two paths
+   * writes for a given start.
+   */
+  private sendStartFallFlying (entity: EntityLike): void {
+    const bot = this.bot
+    const writeDirect = (): void => {
+      const client = bot._client
+      if (client === undefined || client === null || typeof client.write !== 'function') return
+      client.write('entity_action', {
+        entityId: entity.id,
+        actionId: 'start_fall_flying',
+        jumpBoost: 0
+      })
+    }
+    if (typeof bot.elytraFly === 'function') {
+      let result: unknown
+      try {
+        result = bot.elytraFly.call(bot)
+      } catch {
+        // elytraFly threw before sending; fall back to the raw vanilla packet.
+        writeDirect()
+        return
+      }
+      if (result !== null && result !== undefined && typeof (result as PromiseLike<unknown>).then === 'function') {
+        Promise.resolve(result).catch(() => {
+          // elytraFly rejected before writing (e.g. stale flags); send the vanilla packet.
+          writeDirect()
+        })
+      }
+      return
+    }
+    writeDirect()
+  }
+
   private simulatePlayer (state: PhysicsStateLike, world: WorldLike): PhysicsStateLike {
     const bot = this.bot
     const entity = bot.entity
@@ -1293,11 +1541,15 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     state.isSwimming = swimming
     state.isUnderWater = underwater
 
+    // 2b. Client-side start_fall_flying bridge (LocalPlayer.aiStep): a fresh jump press while
+    //     airborne with an equipped elytra starts fall flying before travel this tick.
+    this.maybeStartFallFlying(state, hasWorld ? world : null, control, touchingWater, hasVehicle, pos)
+
     // 3. Vanilla LivingEntity.tickMovement jump-in-fluid logic, then Player.travel swim pull,
     //    applied before prismarine-physics moves the player. Prismarine always adds the water
     //    jump boost (0.04) even when vanilla would do a normal 0.42 ground jump out of shallow
     //    water, and has no swim pose pitch pull; both are restored here from vanilla 1.21.4.
-    const preFlying = Boolean(state.flying)
+    const preFlying = isFlyingState(state, bot)
     const wantsJump = Boolean(control.jump || state.jumpQueued)
     const fallFlyingBox = Boolean(state.elytraFlying) || Boolean(entity.elytraFlying) || previousPose === 'fall_flying'
     // Player.updatePlayerPose resolves pose from the current flags AND clearance; in particular a

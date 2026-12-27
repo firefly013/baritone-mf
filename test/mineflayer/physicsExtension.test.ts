@@ -760,3 +760,285 @@ describe('physics extension swim velocity corrections', () => {
     expect(state.vel.y).toBeCloseTo(0.04 * 0.94 * 0.8, 6)
   })
 })
+
+describe('physics extension start_fall_flying bridge (vanilla LocalPlayer.aiStep 1.21.4)', () => {
+  const AIR_WORLD = () => makeWorld(() => false)
+
+  function makeElytraBot (options: {
+    onGround?: boolean
+    chest?: unknown
+    position?: Vec3
+  } = {}) {
+    const bot = makeBot(options.position ?? new Vec3(0.5, 64, 0.5))
+    bot.entity.id = 42
+    bot.entity.onGround = options.onGround ?? false
+    bot.entity.effects = {}
+    bot.inventory = { slots: new Array(46).fill(null) }
+    bot.inventory.slots[6] = options.chest === undefined ? { name: 'elytra' } : options.chest
+    const writes: Array<{ name: string; params: any }> = []
+    bot.writes = writes
+    bot._client = {
+      write: vi.fn((name: string, params: any) => {
+        writes.push({ name, params })
+      })
+    }
+    installPhysicsExtension(bot, null)
+    return bot
+  }
+
+  function makeElytraState (bot: any, controlOverrides: Record<string, boolean> = {}) {
+    const state = makeState(bot, controlOverrides)
+    state.elytraFlying = bot.entity.elytraFlying === true
+    state.flying = bot.entity.flying === true
+    state.levitation = 0
+    return state
+  }
+
+  it('does not send while grounded or when jump was already held from the ground', () => {
+    const bot = makeElytraBot({ onGround: true })
+    const world = AIR_WORLD()
+    const state = makeElytraState(bot, { jump: true })
+    bot.physics.simulatePlayer(state, world)
+    expect(bot.writes).toEqual([])
+    expect(state.elytraFlying).toBe(false)
+
+    // Jump key still held on the next airborne tick: vanilla requires a fresh press.
+    bot.entity.onGround = false
+    const airborne = makeElytraState(bot, { jump: true })
+    bot.physics.simulatePlayer(airborne, world)
+    expect(bot.writes).toEqual([])
+    expect(bot.entity.elytraFlying).not.toBe(true)
+  })
+
+  it('sends one start_fall_flying action on an airborne fresh jump with elytra and starts fall flying', () => {
+    const bot = makeElytraBot({ onGround: false })
+    const world = AIR_WORLD()
+    const state = makeElytraState(bot, { jump: true })
+    bot.physics.simulatePlayer(state, world)
+
+    expect(bot.writes).toEqual([{
+      name: 'entity_action',
+      params: { entityId: 42, actionId: 'start_fall_flying', jumpBoost: 0 }
+    }])
+    expect(state.elytraFlying).toBe(true)
+    expect(state.elytraEquipped).toBe(true)
+    expect(bot.entity.elytraFlying).toBe(true)
+    expect(bot.entity.pose).toBe('fall_flying')
+    expect(bot.entity.height).toBe(0.6)
+    expect(bot.entity.eyeHeight).toBe(0.4)
+
+    // Held jump on later ticks while fall-flying must not duplicate the packet.
+    for (let i = 0; i < 3; i++) {
+      const next = makeElytraState(bot, { jump: true })
+      bot.physics.simulatePlayer(next, world)
+    }
+    expect(bot.writes).toHaveLength(1)
+  })
+
+  it('requires releasing and pressing jump again after landing, and never sends from the ground', () => {
+    const bot = makeElytraBot({ onGround: false })
+    const world = AIR_WORLD()
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), world)
+    expect(bot.writes).toHaveLength(1)
+
+    // Land while jump is still held: landing clears fall flying server-side.
+    bot.entity.onGround = true
+    bot.entity.elytraFlying = false
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), world)
+    expect(bot.writes).toHaveLength(1)
+
+    // Walk off a ledge with jump still held: still no fresh press.
+    bot.entity.onGround = false
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), world)
+    expect(bot.writes).toHaveLength(1)
+
+    // Release, then press jump while airborne -> sends again.
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: false }), world)
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), world)
+    expect(bot.writes).toHaveLength(2)
+    expect(bot.writes[1]!.params.actionId).toBe('start_fall_flying')
+  })
+
+  it('does not send a grounded jump even with an elytra equipped; pressing again midair sends once', () => {
+    const bot = makeElytraBot({ onGround: true })
+    const world = AIR_WORLD()
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), world)
+    expect(bot.writes).toHaveLength(0)
+
+    // Release on the ground, then press after jumping/falling.
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: false }), world)
+    bot.entity.onGround = false
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), world)
+    expect(bot.writes).toHaveLength(1)
+  })
+
+  it('requires an elytra in the chest slot (not boots/other items) and more than 1 durability', () => {
+    const run = (chest: unknown, extra?: (bot: any) => void) => {
+      const bot = makeElytraBot({ onGround: false, chest })
+      if (extra !== undefined) extra(bot)
+      bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), AIR_WORLD())
+      return bot.writes.length
+    }
+    expect(run(null)).toBe(0)
+    expect(run({ name: 'diamond_chestplate' })).toBe(0)
+    expect(run(null, bot => { bot.inventory.slots[8] = { name: 'elytra' } })).toBe(0)
+    // Vanilla canGlideUsing rejects nextDamageWillBreak (damage >= maxDurability - 1).
+    expect(run({ name: 'elytra', maxDurability: 432, durabilityUsed: 431 })).toBe(0)
+    expect(run({ name: 'elytra', maxDurability: 432, durabilityUsed: 430 })).toBe(1)
+    expect(run({ name: 'elytra' })).toBe(1)
+  })
+
+  it('does not send in water', () => {
+    const waterBot = makeElytraBot({ onGround: false, position: new Vec3(0.5, 64, 0.5) })
+    const waterWorld = makeWorld((_x, y) => y >= 60 && y <= 66)
+    waterBot.physics.simulatePlayer(makeElytraState(waterBot, { jump: true }), waterWorld)
+    expect(waterBot.writes).toHaveLength(0)
+
+    const flaggedBot = makeElytraBot({ onGround: false })
+    flaggedBot.entity.isInWater = true
+    flaggedBot.physics.simulatePlayer(makeElytraState(flaggedBot, { jump: true }), AIR_WORLD())
+    expect(flaggedBot.writes).toHaveLength(0)
+  })
+
+  it('matches vanilla 1.21.4: lava alone does not block start_fall_flying', () => {
+    // Player.tryToStartFallFlying checks !isFallFlying && canGlide && !isInWater; there is no
+    // isInLava condition in the 1.21.4 client or server code.
+    const bot = makeElytraBot({ onGround: false, position: new Vec3(0.5, 64, 0.5) })
+    bot.entity.isInLava = true
+    const state = makeElytraState(bot, { jump: true })
+    state.isInLava = true
+    bot.physics.simulatePlayer(state, AIR_WORLD())
+    expect(bot.writes).toHaveLength(1)
+  })
+
+  it('does not send with the Levitation effect (state or entity effects map)', () => {
+    const stateBot = makeElytraBot({ onGround: false })
+    const state = makeElytraState(stateBot, { jump: true })
+    state.levitation = 1
+    stateBot.physics.simulatePlayer(state, AIR_WORLD())
+    expect(stateBot.writes).toHaveLength(0)
+
+    const effectBot = makeElytraBot({ onGround: false })
+    effectBot.entity.effects = { 24: { id: 24, amplifier: 0, duration: 100 } }
+    effectBot.physics.simulatePlayer(makeElytraState(effectBot, { jump: true }), AIR_WORLD())
+    expect(effectBot.writes).toHaveLength(0)
+  })
+
+  it('does not send while flying (state, entity, abilities) or in spectator mode', () => {
+    const cases: Array<(bot: any) => void> = [
+      bot => { bot.entity.flying = true },
+      bot => { bot.abilities = { flying: true } },
+      bot => { bot.game = { gameMode: 'spectator' } }
+    ]
+    for (const setup of cases) {
+      const bot = makeElytraBot({ onGround: false })
+      setup(bot)
+      const state = makeElytraState(bot, { jump: true })
+      if (bot.entity.flying === true) state.flying = true
+      bot.physics.simulatePlayer(state, AIR_WORLD())
+      expect(bot.writes).toHaveLength(0)
+    }
+
+    // Creative without active flight (abilities.mayfly, flying=false) can still start gliding.
+    const creative = makeElytraBot({ onGround: false })
+    creative.abilities = { flying: false, mayFly: true }
+    creative.physics.simulatePlayer(makeElytraState(creative, { jump: true }), AIR_WORLD())
+    expect(creative.writes).toHaveLength(1)
+  })
+
+  it('does not send while riding a vehicle or on a climbable block (vanilla onClimbable)', () => {
+    const vehicleBot = makeElytraBot({ onGround: false })
+    vehicleBot.entity.vehicle = {}
+    vehicleBot.physics.simulatePlayer(makeElytraState(vehicleBot, { jump: true }), AIR_WORLD())
+    expect(vehicleBot.writes).toHaveLength(0)
+
+    const botVehicle = makeElytraBot({ onGround: false })
+    botVehicle.vehicle = {}
+    botVehicle.physics.simulatePlayer(makeElytraState(botVehicle, { jump: true }), AIR_WORLD())
+    expect(botVehicle.writes).toHaveLength(0)
+
+    const ladderWorld = {
+      getBlock (pos: Vec3) {
+        const y = Math.floor(pos.y)
+        if (y === 64) return { name: 'ladder', metadata: 0, shapes: [], boundingBox: 'empty' }
+        return block('air')
+      }
+    }
+    const ladderBot = makeElytraBot({ onGround: false })
+    ladderBot.physics.simulatePlayer(makeElytraState(ladderBot, { jump: true }), ladderWorld)
+    expect(ladderBot.writes).toHaveLength(0)
+
+    // Open trapdoor with a ladder directly below is climbable too.
+    const trapdoorWorld = {
+      getBlock (pos: Vec3) {
+        const y = Math.floor(pos.y)
+        if (y === 64) {
+          return {
+            name: 'oak_trapdoor',
+            metadata: 0,
+            isWaterlogged: false,
+            getProperties: () => ({ open: 'true', waterlogged: 'false' }),
+            shapes: [],
+            boundingBox: 'block'
+          }
+        }
+        if (y === 63) {
+          return {
+            name: 'ladder',
+            metadata: 0,
+            isWaterlogged: false,
+            getProperties: () => ({ waterlogged: 'false' }),
+            shapes: [],
+            boundingBox: 'empty'
+          }
+        }
+        return block('air')
+      }
+    }
+    const trapdoorBot = makeElytraBot({ onGround: false })
+    trapdoorBot.physics.simulatePlayer(makeElytraState(trapdoorBot, { jump: true }), trapdoorWorld)
+    expect(trapdoorBot.writes).toHaveLength(0)
+  })
+
+  it('prefers bot.elytraFly and does not double-send through _client', async () => {
+    const bot = makeElytraBot({ onGround: false })
+    bot.elytraFly = vi.fn(() => Promise.resolve())
+    bot.physics.simulatePlayer(makeElytraState(bot, { jump: true }), AIR_WORLD())
+    expect(bot.elytraFly).toHaveBeenCalledTimes(1)
+    expect(bot._client.write).not.toHaveBeenCalled()
+    expect(bot.entity.elytraFlying).toBe(true)
+    await Promise.resolve()
+    expect(bot._client.write).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the raw entity_action packet when elytraFly rejects or is unavailable', async () => {
+    const rejecting = makeElytraBot({ onGround: false })
+    rejecting.elytraFly = vi.fn(() => Promise.reject(new Error('stale flags')))
+    rejecting.physics.simulatePlayer(makeElytraState(rejecting, { jump: true }), AIR_WORLD())
+    await Promise.resolve()
+    expect(rejecting.writes).toEqual([{
+      name: 'entity_action',
+      params: { entityId: 42, actionId: 'start_fall_flying', jumpBoost: 0 }
+    }])
+
+    const throwing = makeElytraBot({ onGround: false })
+    throwing.elytraFly = vi.fn(() => { throw new Error('no elytra') })
+    throwing.physics.simulatePlayer(makeElytraState(throwing, { jump: true }), AIR_WORLD())
+    expect(throwing.writes).toHaveLength(1)
+
+    const bare = makeElytraBot({ onGround: false })
+    delete bare._client
+    expect(() => bare.physics.simulatePlayer(makeElytraState(bare, { jump: true }), AIR_WORLD())).not.toThrow()
+    expect(bare.entity.elytraFlying).toBe(true)
+  })
+
+  it('uses the effective control state after the sprint-key override', () => {
+    const bot = makeElytraBot({ onGround: false })
+    const ext = getPhysicsExtension(bot)!
+    ext.setSprintKeyOverride(() => true)
+    const state = makeElytraState(bot, { forward: true, jump: true, sprint: false })
+    bot.physics.simulatePlayer(state, AIR_WORLD())
+    expect(state.isSprinting).toBe(true)
+    expect(bot.writes).toHaveLength(1)
+  })
+})
