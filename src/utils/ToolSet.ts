@@ -3,9 +3,17 @@
 // Adaptations:
 // - Per-bot settings are passed to the constructor: `new ToolSet(player, settings)`
 //   (upstream read the static Baritone.settings()); if omitted, a fresh default Settings is used.
-// - Mining speed is computed with prismarine-block's Block#digTime / #canHarvest rather than
-//   Java ItemStack/BlockState virtual calls. `calculateSpeedVsBlock` returns 1 / (time in ticks)
-//   the same way upstream returns the per-tick breaking delta: 50 / digTime(ms).
+// - Mining speed implements the vanilla 1.21.4 item Tool rules directly on prismarine-block
+//   data instead of calling Block#digTime (minecraft-data's material table collapses blocks
+//   requiring higher tiers to `incorrect_for_wooden_tool`, and prismarine-block maps those to
+//   wrong tool multipliers). Tool tier/speed comes from the item name, block class
+//   effectiveness from `material` parts (`mineable/<class>`; `incorrect_for_*` blocks are
+//   pickaxe blocks), and correct-tool harvesting from `harvestTools`/`Block#canHarvest`.
+//   Sword uses Cobweb 15 and the sword_efficient block set (plant/gourd/leaves/
+//   vine_or_glow_lichen material parts); shears uses its vanilla rule speeds. If a tool is
+//   not effective, or the block requires a correct tool and the item cannot harvest it,
+//   destroy speed is 1. Efficiency adds level*level + 1 when destroy speed > 1.
+//   `calculateSpeedVsBlock` returns 1 / (time in ticks) via speed / hardness / (30 or 100).
 // - ItemLike has no vanilla durability getters; itemSaver reads optional
 //   getDamageValue()/durabilityUsed/damage and getMaxDamage()/maxDurability/maxDamage fields,
 //   falling back to minecraft-data's item maxDurability.
@@ -26,14 +34,6 @@ interface DiggableBlock extends PrismarineBlock {
   material?: string | null
   harvestTools?: Record<string, boolean>
   canHarvest (heldItemType: number | null): boolean
-  digTime (
-    heldItemType: number | null,
-    creative: boolean,
-    inWater: boolean,
-    notOnGround: boolean,
-    enchantments?: Array<{ name: string; lvl: number }>,
-    effects?: Record<number, { amplifier: number }>
-  ): number
 }
 
 interface ItemStackDurability {
@@ -99,6 +99,114 @@ const MATERIAL_COST_PREFIXES: readonly string[] = [
   'diamond_',
   'netherite_'
 ]
+
+// 1.21.4 ToolMaterial#speed for each tool tier prefix.
+const TOOL_TIERS: ReadonlyArray<{ prefix: string; speed: number }> = [
+  { prefix: 'wooden_', speed: 2 },
+  { prefix: 'stone_', speed: 4 },
+  { prefix: 'iron_', speed: 6 },
+  { prefix: 'golden_', speed: 12 },
+  { prefix: 'diamond_', speed: 8 },
+  { prefix: 'netherite_', speed: 9 }
+]
+
+type TierToolClass = 'pickaxe' | 'axe' | 'shovel' | 'hoe'
+type ToolClass = TierToolClass | 'sword' | 'shears'
+
+interface ParsedTool {
+  readonly kind: ToolClass | null
+  readonly tierSpeed: number
+}
+
+// Block materials whose part marks blocks in BlockTags.SWORD_EFFICIENT (all 74 blocks in
+// 1.21.4 match exactly: plant;mineable/axe, plant, leaves;mineable/hoe,
+// vine_or_glow_lichen;plant;mineable/axe, gourd;mineable/axe).
+const SWORD_EFFICIENT_MATERIAL_PARTS: ReadonlySet<string> = new Set([
+  'plant',
+  'gourd',
+  'leaves',
+  'vine_or_glow_lichen'
+])
+
+function parseTool (item: ItemLike | null): ParsedTool {
+  if (item === null || item.isEmpty()) {
+    return { kind: null, tierSpeed: 1 }
+  }
+  const name = normalizeBlockName(item.name).toLowerCase()
+  if (name === 'shears') {
+    return { kind: 'shears', tierSpeed: 1 }
+  }
+  for (const tier of TOOL_TIERS) {
+    if (!name.startsWith(tier.prefix)) {
+      continue
+    }
+    const suffix = name.slice(tier.prefix.length)
+    switch (suffix) {
+      case 'pickaxe':
+      case 'axe':
+      case 'shovel':
+      case 'hoe':
+        return { kind: suffix, tierSpeed: tier.speed }
+      case 'sword':
+        return { kind: 'sword', tierSpeed: 1 }
+      default:
+        return { kind: null, tierSpeed: 1 }
+    }
+  }
+  return { kind: null, tierSpeed: 1 }
+}
+
+function materialParts (block: DiggableBlock): readonly string[] {
+  return (block.material ?? '').split(';').filter(part => part.length > 0)
+}
+
+function isEffectiveForToolClass (kind: TierToolClass, parts: readonly string[]): boolean {
+  if (kind === 'pickaxe') {
+    // minecraft-data stores all blocks requiring a higher pickaxe tier as
+    // `incorrect_for_wooden_tool`; every one of those 93 blocks is a pickaxe block.
+    return parts.includes('mineable/pickaxe') || parts.some(part => part.startsWith('incorrect_for_'))
+  }
+  return parts.includes(`mineable/${kind}`)
+}
+
+function swordDestroySpeed (parts: readonly string[]): number {
+  if (parts.includes('coweb')) {
+    return 15
+  }
+  if (parts.some(part => SWORD_EFFICIENT_MATERIAL_PARTS.has(part))) {
+    return 1.5
+  }
+  return 1
+}
+
+function shearsDestroySpeed (parts: readonly string[]): number {
+  if (parts.includes('coweb')) {
+    return 15
+  }
+  if (parts.includes('leaves')) {
+    return 15
+  }
+  if (parts.includes('wool')) {
+    return 5
+  }
+  if (parts.includes('vine_or_glow_lichen')) {
+    return 2
+  }
+  return 1
+}
+
+function efficiencyLevel (item: ItemLike | null): number {
+  if (item === null || item.isEmpty()) {
+    return 0
+  }
+  let level = 0
+  for (const enchant of item.enchantments ?? []) {
+    if (normalizeEnchantmentName(enchant.name) === 'efficiency' && enchant.level > level) {
+      level = enchant.level
+    }
+  }
+  return level
+}
 
 /**
  * A cached list of the best tools on the hotbar for any block
@@ -293,26 +401,44 @@ export class ToolSet {
     }
 
     const block = getDiggableBlock(state)
-    const empty = item === null || item.isEmpty()
-    const heldItemType = empty ? null : item.type
-    const enchantments = empty
-      ? []
-      : (item.enchantments ?? []).map(enchant => ({
-        name: normalizeEnchantmentName(enchant.name),
-        lvl: enchant.level
-      }))
-    // Potion effects are applied by the ToolSet instance's potionAmplifier, matching upstream
-    // where calculateSpeedVsBlock only handles item speed/efficiency/tool correctness.
-    const digTime = block.digTime(heldItemType, false, false, false, enchantments, {})
-    if (digTime === 0) {
-      // hardness 0 (or instant break) => infinite speed, like Java speed / 0
-      return Number.POSITIVE_INFINITY
+    const parts = materialParts(block)
+    const tool = parseTool(item)
+    const heldItemType = item === null || item.isEmpty() ? null : item.type
+
+    const requiresCorrectTool = block.harvestTools !== undefined
+    const canHarvest = requiresCorrectTool ? Boolean(block.canHarvest(heldItemType)) : true
+
+    let destroySpeed: number
+    if (tool.kind === 'sword') {
+      destroySpeed = swordDestroySpeed(parts)
+    } else if (tool.kind === 'shears') {
+      destroySpeed = shearsDestroySpeed(parts)
+    } else if (tool.kind !== null) {
+      destroySpeed = isEffectiveForToolClass(tool.kind, parts) ? tool.tierSpeed : 1
+    } else {
+      destroySpeed = 1
     }
-    if (!Number.isFinite(digTime)) {
-      return -1
+
+    // Tool destroy speed: not effective -> 1; requiresCorrectTool && !canHarvest -> 1;
+    // else tier speed.
+    if (requiresCorrectTool && !canHarvest) {
+      destroySpeed = 1
     }
-    // digTime is milliseconds (ceil(ticks) * 50); upstream returns the per-tick delta 1/ticks.
-    return 50 / digTime
+
+    let speed = destroySpeed
+    if (speed > 1) {
+      const level = efficiencyLevel(item)
+      if (level > 0) {
+        speed += level * level + 1
+      }
+    }
+
+    speed /= hardness
+    if (!requiresCorrectTool || canHarvest) {
+      return speed / 30
+    } else {
+      return speed / 100
+    }
   }
 
   /**

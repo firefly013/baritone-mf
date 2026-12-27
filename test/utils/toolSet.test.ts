@@ -67,7 +67,12 @@ function makePlayer (
 const stone = BlockState.fromName('stone')
 const stoneDef = stone.getBlock()
 const glassDef = BlockState.fromName('glass').getBlock()
+const leavesDef = BlockState.fromName('oak_leaves').getBlock()
 const ironOre = BlockState.fromName('iron_ore')
+const obsidian = BlockState.fromName('obsidian')
+const dirt = BlockState.fromName('dirt')
+const leaves = BlockState.fromName('oak_leaves')
+const cobweb = BlockState.fromName('cobweb')
 const bedrock = BlockState.fromName('bedrock')
 const chest = BlockState.fromName('chest')
 const chestDef = chest.getBlock()
@@ -89,13 +94,23 @@ describe('ToolSet.calculateSpeedVsBlock', () => {
     const woodenSpeed = ToolSet.calculateSpeedVsBlock(woodenPick(), stone)
     const handSpeed = ToolSet.calculateSpeedVsBlock(EMPTY, stone)
 
-    expect(diamondSpeed).toBeCloseTo(50 / 300, 12)
-    expect(stoneSpeed).toBeCloseTo(50 / 600, 12)
-    expect(woodenSpeed).toBeCloseTo(50 / 1150, 12)
-    expect(handSpeed).toBeCloseTo(50 / 7500, 12)
+    // diamond 8, stone 4, wooden 2, hand 1; hardness 1.5; /30 when correct tool, /100 for hand
+    expect(diamondSpeed).toBeCloseTo(8 / 1.5 / 30, 12)
+    expect(stoneSpeed).toBeCloseTo(4 / 1.5 / 30, 12)
+    expect(woodenSpeed).toBeCloseTo(2 / 1.5 / 30, 12)
+    expect(handSpeed).toBeCloseTo(1 / 1.5 / 100, 12)
     expect(diamondSpeed).toBeGreaterThan(stoneSpeed)
     expect(stoneSpeed).toBeGreaterThan(woodenSpeed)
     expect(woodenSpeed).toBeGreaterThan(handSpeed)
+  })
+
+  it('matches vanilla 1.21.4 breaking times for ores, obsidian, stone and dirt', () => {
+    expect(ToolSet.calculateSpeedVsBlock(stonePick(), ironOre)).toBeCloseTo(1 / 22.5, 12)
+    expect(ToolSet.calculateSpeedVsBlock(diamond(), ironOre)).toBeCloseTo(1 / 11.25, 12)
+    expect(ToolSet.calculateSpeedVsBlock(diamond(), obsidian)).toBeCloseTo(1 / 187.5, 12)
+    expect(ToolSet.calculateSpeedVsBlock(makeItem('iron_pickaxe'), obsidian)).toBeCloseTo(1 / 5000, 12)
+    expect(ToolSet.calculateSpeedVsBlock(woodenPick(), stone)).toBeCloseTo(1 / 22.5, 12)
+    expect(ToolSet.calculateSpeedVsBlock(makeItem('wooden_shovel'), dirt)).toBeCloseTo(1 / 7.5, 12)
   })
 
   it('uses the slow unharvestable formula when the tool is not correct for the block', () => {
@@ -103,8 +118,9 @@ describe('ToolSet.calculateSpeedVsBlock', () => {
     const wooden = ToolSet.calculateSpeedVsBlock(woodenPick(), ironOre)
     const hand = ToolSet.calculateSpeedVsBlock(EMPTY, ironOre)
     const stoneOnOre = ToolSet.calculateSpeedVsBlock(stonePick(), ironOre)
-    expect(wooden).toBeCloseTo(50 / 15000, 12)
-    expect(hand).toBeCloseTo(50 / 15000, 12)
+    // not harvestable, so destroy speed is 1 and the divisor is 100
+    expect(wooden).toBeCloseTo(1 / 3 / 100, 12)
+    expect(hand).toBeCloseTo(1 / 3 / 100, 12)
     expect(stoneOnOre).toBeGreaterThan(wooden)
   })
 
@@ -118,17 +134,32 @@ describe('ToolSet.calculateSpeedVsBlock', () => {
   it('applies efficiency only when the tool is effective against the block', () => {
     const plain = ToolSet.calculateSpeedVsBlock(diamond(), stone)
     const efficient = ToolSet.calculateSpeedVsBlock(diamond({ enchantments: [{ name: 'efficiency', level: 5 }] }), stone)
-    expect(efficient).toBeCloseTo(50 / 100, 12)
+    // (8 + 5*5 + 1) / 1.5 / 30
+    expect(efficient).toBeCloseTo(34 / 1.5 / 30, 12)
     expect(efficient).toBeGreaterThan(plain)
 
     const woodenPlain = ToolSet.calculateSpeedVsBlock(woodenPick(), stone)
     const woodenEfficient = ToolSet.calculateSpeedVsBlock(woodenPick({ enchantments: [{ name: 'efficiency', level: 5 }] }), stone)
+    expect(woodenEfficient).toBeCloseTo(28 / 1.5 / 30, 12)
     expect(woodenEfficient).toBeGreaterThan(woodenPlain)
 
-    const dirt = BlockState.fromName('dirt')
     // a pickaxe is not effective on dirt, so efficiency does nothing
     expect(ToolSet.calculateSpeedVsBlock(diamond({ enchantments: [{ name: 'efficiency', level: 5 }] }), dirt))
       .toBe(ToolSet.calculateSpeedVsBlock(diamond(), dirt))
+  })
+
+  it('implements sword and shears destroy speeds', () => {
+    const sword = makeItem('diamond_sword')
+    const swordPickSpeed = ToolSet.calculateSpeedVsBlock(sword, stone)
+    // sword is not effective on stone; requires a correct tool it cannot provide
+    expect(swordPickSpeed).toBeCloseTo(1 / 1.5 / 100, 12)
+    // sword_efficient block: leaves (material leaves;mineable/hoe), hardness 0.2
+    expect(ToolSet.calculateSpeedVsBlock(sword, leaves)).toBeCloseTo(1.5 / 0.2 / 30, 12)
+    // cobweb: sword speed 15 and can harvest it, hardness 4
+    expect(ToolSet.calculateSpeedVsBlock(sword, cobweb)).toBeCloseTo(15 / 4 / 30, 12)
+    const shears = makeItem('shears')
+    expect(ToolSet.calculateSpeedVsBlock(shears, cobweb)).toBeCloseTo(15 / 4 / 30, 12)
+    expect(ToolSet.calculateSpeedVsBlock(shears, leaves)).toBeCloseTo(15 / 0.2 / 30, 12)
   })
 
   it('treats an empty stack the same as a null item', () => {
@@ -141,7 +172,7 @@ describe('ToolSet', () => {
     const player = makePlayer([woodenPick(), null, diamond(), stonePick()])
     const toolSet = new ToolSet(player, new Settings())
     const first = toolSet.getStrVsBlock(stone)
-    expect(first).toBeCloseTo(50 / 300, 12)
+    expect(first).toBeCloseTo(8 / 1.5 / 30, 12)
     // cache: result is a map lookup, still identical
     expect(toolSet.getStrVsBlock(stone)).toBe(first)
     expect(toolSet.getStrVsBlock(BlockState.fromName('stone'))).toBe(first)
@@ -150,7 +181,7 @@ describe('ToolSet', () => {
   it('uses hand speed when the hotbar is empty', () => {
     const player = makePlayer([null, null])
     const toolSet = new ToolSet(player, new Settings())
-    expect(toolSet.getStrVsBlock(stone)).toBeCloseTo(50 / 7500, 12)
+    expect(toolSet.getStrVsBlock(stone)).toBeCloseTo(1 / 1.5 / 100, 12)
     expect(toolSet.getBestSlot(stoneDef, false)).toBe(0)
   })
 
@@ -167,22 +198,23 @@ describe('ToolSet', () => {
     const noAuto = new ToolSet(player, settings)
     expect(noAuto.getBestSlot(stoneDef, false, true)).toBe(2)
     expect(noAuto.getBestSlot(stoneDef, false, false)).toBe(1)
-    expect(noAuto.getStrVsBlock(stone)).toBeCloseTo(50 / 600, 12)
+    expect(noAuto.getStrVsBlock(stone)).toBeCloseTo(4 / 1.5 / 30, 12)
   })
 
   it('prefers lower material cost when speeds tie', () => {
-    // On iron ore the minecraft-data material "incorrect_for_wooden_tool" gives stone, iron,
-    // diamond and netherite pickaxes the same speed (all can harvest), so material cost breaks the tie.
-    const ironOreDef = ironOre.getBlock()
-    const player = makePlayer([makeItem('iron_pickaxe'), stonePick()])
+    // Swords have the same 1.5 destroy speed on sword_efficient blocks regardless of tier;
+    // material cost breaks the tie in favour of wooden over stone/diamond.
+    const player = makePlayer([makeItem('stone_sword'), makeItem('wooden_sword')])
     const toolSet = new ToolSet(player, new Settings())
-    expect(toolSet.getBestSlot(ironOreDef, false)).toBe(1)
+    expect(ToolSet.calculateSpeedVsBlock(makeItem('stone_sword'), leaves))
+      .toBe(ToolSet.calculateSpeedVsBlock(makeItem('wooden_sword'), leaves))
+    expect(toolSet.getBestSlot(leavesDef, false)).toBe(1)
 
-    const reversed = makePlayer([stonePick(), makeItem('iron_pickaxe')])
-    expect(new ToolSet(reversed, new Settings()).getBestSlot(ironOreDef, false)).toBe(0)
+    const reversed = makePlayer([makeItem('wooden_sword'), makeItem('stone_sword')])
+    expect(new ToolSet(reversed, new Settings()).getBestSlot(leavesDef, false)).toBe(0)
 
-    const diamondFirst = makePlayer([diamond(), stonePick()])
-    expect(new ToolSet(diamondFirst, new Settings()).getBestSlot(ironOreDef, false)).toBe(1)
+    const diamondFirst = makePlayer([makeItem('diamond_sword'), makeItem('wooden_sword')])
+    expect(new ToolSet(diamondFirst, new Settings()).getBestSlot(leavesDef, false)).toBe(1)
   })
 
   it('prefers an empty slot (material cost -1) when tools give no speed benefit', () => {
@@ -276,7 +308,7 @@ describe('ToolSet', () => {
   })
 
   it('applies potionAmplifier matching upstream haste and mining fatigue multipliers', () => {
-    const base = 50 / 300
+    const base = 8 / 1.5 / 30
     const haste1 = new ToolSet(makePlayer([diamond()], { effects: { [MobEffects.DIG_SPEED]: 0 } }), new Settings())
     expect(haste1.potionAmplifier()).toBeCloseTo(1.2, 12)
     expect(haste1.getStrVsBlock(stone)).toBeCloseTo(base * 1.2, 12)
@@ -306,7 +338,7 @@ describe('ToolSet', () => {
     const settings = new Settings()
     settings.considerPotionEffects.value = false
     const toolSet = new ToolSet(makePlayer([diamond()], { effects: { [MobEffects.DIG_SPEED]: 1 } }), settings)
-    expect(toolSet.getStrVsBlock(stone)).toBeCloseTo(50 / 300, 12)
+    expect(toolSet.getStrVsBlock(stone)).toBeCloseTo(8 / 1.5 / 30, 12)
   })
 
   it('applies the avoidance multiplier to blocksToAvoidBreaking', () => {
