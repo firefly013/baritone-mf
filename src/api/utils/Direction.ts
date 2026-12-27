@@ -39,7 +39,8 @@ export class DirectionAxis {
   }
 
   toString(): string {
-    return this.name.toUpperCase()
+    // Vanilla 1.21.4 overrides Direction.Axis#toString to return the lowercase name field
+    return this.name
   }
 
   static values(): readonly DirectionAxis[] {
@@ -194,7 +195,8 @@ export class Direction {
   }
 
   toString(): string {
-    return this.name.toUpperCase()
+    // Vanilla 1.21.4 overrides Direction#toString to return the lowercase name field
+    return this.name
   }
 
   static values(): readonly Direction[] {
@@ -213,7 +215,8 @@ export class Direction {
   /** Mirrors Java's enum `valueOf` (case-sensitive constant name). */
   static valueOf(name: string): Direction {
     for (const direction of Direction.VALUES) {
-      if (direction.toString() === name) {
+      // Java enum valueOf matches the constant name (uppercase), not #toString
+      if (direction.name.toUpperCase() === name) {
         return direction
       }
     }
