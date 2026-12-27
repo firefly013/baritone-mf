@@ -522,12 +522,17 @@ function fakeEntity (opts: {
   type?: string
   living?: boolean
   display?: string
+  id?: number
 }): EntityLike {
   const display = opts.display ?? opts.name ?? 'entity'
   return {
     getName: () => opts.name ?? '',
     getType: opts.type === undefined ? undefined : () => opts.type!,
     isLiving: opts.living === undefined ? undefined : () => opts.living!,
+    getId: opts.id === undefined ? undefined : () => opts.id!,
+    equals: opts.id === undefined
+      ? undefined
+      : (other: unknown) => (other as { getId?: () => number } | null | undefined)?.getId?.() === opts.id,
     toString: () => display
   } as unknown as EntityLike
 }
@@ -754,8 +759,8 @@ describe('follow command', () => {
 
   it('follows nearby players by username', () => {
     const { host, manager, follow, dir: _dir } = setup()
-    const steve = fakeEntity({ name: 'Steve', type: 'minecraft:player', living: true, display: 'SteveEntity' })
-    const alex = fakeEntity({ name: 'Alex', type: 'minecraft:player', living: true, display: 'AlexEntity' })
+    const steve = fakeEntity({ name: 'Steve', type: 'minecraft:player', living: true, display: 'SteveEntity', id: 5 })
+    const alex = fakeEntity({ name: 'Alex', type: 'minecraft:player', living: true, display: 'AlexEntity', id: 6 })
     host.playerContext.entityList = [steve, alex, fakeEntity({ name: 'Zombie', type: 'minecraft:zombie', living: true })]
 
     manager.execute('follow player steve')
@@ -767,6 +772,10 @@ describe('follow command', () => {
     expect(filter(steve)).toBe(true)
     expect(filter(alex)).toBe(false)
     expect(filter(host.playerContext.entityList[2]!)).toBe(false)
+    // adapters hand out fresh wrappers per entities() call; identity follows the underlying entity id
+    const steveAgain = fakeEntity({ name: 'Steve', type: 'minecraft:player', living: true, display: 'SteveEntity', id: 5 })
+    expect(steveAgain).not.toBe(steve)
+    expect(filter(steveAgain)).toBe(true)
   })
 
   it('resolves players from world().players() when entities() is empty', () => {
@@ -930,12 +939,14 @@ describe('come and thisway commands', () => {
       `Goal: ${GoalXZ.fromDirection(new Vec3(10, 64, -3), 45, 10).toString()}`
     ])
 
-    // Upstream reads getYHeadRot when available.
+    // Upstream reads getYHeadRot when available (distinct from body yaw).
     host.customGoalProcess.setGoalCalls = []
     host.playerContext.yaw = 0
-    host.playerContext.headYaw = 0
+    host.playerContext.headYaw = 90
     manager.execute('thisway 10')
-    expect(host.customGoalProcess.setGoalCalls).toEqual([new GoalXZ(10, 7)])
+    expect(host.customGoalProcess.setGoalCalls).toEqual([
+      GoalXZ.fromDirection(new Vec3(10, 64, -3), 90, 10)
+    ])
   })
 
   it('thisway requires exactly one numeric argument', () => {

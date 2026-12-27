@@ -1,6 +1,7 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/command/defaults/FollowCommand.java
 
 import type { IBaritoneCommandHost } from '../../api/command/IBaritoneCommandHost'
+import { entityEquals } from '../../utils/EntityUtils'
 import type { IArgConsumer } from '../../api/command/argument/IArgConsumer'
 import type { EnumLike } from '../../api/command/argument/ICommandArgument'
 import type { IDatatypeFor } from '../../api/command/datatypes/IDatatypeFor'
@@ -87,7 +88,9 @@ export class FollowCommand extends Command {
       }
       this.requireFollowProcess().follow(
         classes.length === 0
-          ? entity => entities.includes(entity)
+          // Adapters may hand out fresh wrappers per entities() call; compare entity identity
+          // (upstream List.contains on live Entity instances == same entity) rather than by wrapper.
+          ? entity => entities.some(target => entityEquals(entity, target))
           : entity => classes.some(candidate => entity.getType?.() === candidate.toString())
       )
     }

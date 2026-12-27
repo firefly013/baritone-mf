@@ -36,7 +36,14 @@ export class ExploreFilterCommand extends Command {
   }
 
   private gameDirectory (): string {
-    return this.baritone.getGameDirectory?.() ?? dirname(this.baritone.settingsFile())
+    const configured = this.baritone.getGameDirectory?.()
+    if (configured !== undefined) {
+      return configured
+    }
+    // Headless fallback without the gameDirectory hook: the data directory stands in for
+    // Minecraft's game directory. The trailing `/.` makes exec's parent-of-game-dir base and
+    // tab completion's RelativeFile.gameDir() agree on the same directory.
+    return dirname(this.baritone.settingsFile()) + sep + '.'
   }
 
   execute (_label: string, args: IArgConsumer): void {
