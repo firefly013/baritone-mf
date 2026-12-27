@@ -26,6 +26,10 @@ export interface EntityLike {
    * metadata entry at index 17). undefined when the adapter has no metadata for the entity.
    */
   isCreepy?(): boolean | undefined
+  /** Registry id of this entity's type (vanilla EntityType key), e.g. "minecraft:zombie". */
+  getType?(): string
+  /** Mirrors `entity instanceof LivingEntity` (players and mobs). */
+  isLiving?(): boolean
   isSneaking?(): boolean
   getWidth?(): number
   getHeight?(): number

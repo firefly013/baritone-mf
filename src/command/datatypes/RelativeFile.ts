@@ -1,7 +1,7 @@
 // Ported from Baritone (LGPL-3.0): src/api/java/baritone/api/command/datatypes/RelativeFile.java
 
 import { readdirSync } from 'node:fs'
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import type { IDatatypeContext } from '../../api/command/datatypes/IDatatypeContext'
 import type { IDatatypePost } from '../../api/command/datatypes/IDatatypePost'
 import type { IArgConsumer } from '../../api/command/argument/IArgConsumer'
@@ -20,6 +20,14 @@ export class RelativeFile implements IDatatypePost<string, string | null> {
 
   tabComplete (_ctx: IDatatypeContext): string[] {
     return []
+  }
+
+  static gameDir (gameDirectory: string): string {
+    const trailingDot = gameDirectory === '.' ||
+      gameDirectory.endsWith('/.') ||
+      gameDirectory.endsWith('\\.')
+    const absolute = trailingDot ? resolve(gameDirectory) + sep + '.' : resolve(gameDirectory)
+    return basename(absolute) === '.' ? dirname(absolute) : absolute
   }
 
   static tabComplete (consumer: IArgConsumer, base0: string): string[] {

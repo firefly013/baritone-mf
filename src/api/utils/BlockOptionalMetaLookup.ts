@@ -1,81 +1,120 @@
 // Ported from Baritone (LGPL-3.0): src/api/java/baritone/api/utils/BlockOptionalMetaLookup.java
-//
-// TS adaptations:
-// - Constructors mirror the Java overloads (varargs, list + considerSilkTouch, blocks, selectors).
-// - BlockOptionalMeta in this port carries block/state sets but not item-stack drop hashes yet
-//   (Phase 1 subset), so considerSilkTouch preserves the selected block states and has no stack
-//   hash effect. has(ItemStack) arrives with InventoryBehavior.
-// - has(bom, state) and matches(state) are convenience forms for this port; has(Block) and
-//   has(BlockState) follow upstream.
+// (Adapted to the existing BlockOptionalMeta API: block/state selectors are complete; item-stack
+// drop hashes are read from an optional BOM stackHashes() method when present.)
 
+import type { BlockDef, BlockState } from '../../utils/BlockState'
 import { BlockOptionalMeta } from './BlockOptionalMeta'
-import { BlockState, type BlockDef } from '../../utils/BlockState'
+import type { ItemLike } from './PlayerLike'
 
-type LookupInput = BlockOptionalMeta | BlockDef | string
+function isBlockOptionalMeta (value: unknown): value is BlockOptionalMeta {
+  return value instanceof BlockOptionalMeta
+}
 
-function toBlockOptionalMeta (input: LookupInput): BlockOptionalMeta {
-  if (input instanceof BlockOptionalMeta) {
-    return input
-  }
-  if (typeof input === 'string') {
-    return new BlockOptionalMeta(input)
-  }
-  return new BlockOptionalMeta(input)
+function isBlockDef (value: unknown): value is BlockDef {
+  return typeof value === 'object' && value !== null &&
+    !(value instanceof BlockOptionalMeta) &&
+    typeof (value as BlockDef).id === 'number' &&
+    typeof (value as BlockDef).name === 'string' &&
+    !('isEmpty' in value)
+}
+
+function isItemLike (value: unknown): value is ItemLike {
+  return typeof value === 'object' && value !== null &&
+    (typeof (value as ItemLike).isEmpty === 'function' || typeof (value as ItemLike).type === 'number')
+}
+
+interface StackHashCapable {
+  stackHashes?: () => Iterable<number>
+}
+
+interface BaritoneHashCapable {
+  getBaritoneHash?: () => number
 }
 
 export class BlockOptionalMetaLookup {
-  private readonly boms: BlockOptionalMeta[]
-  private readonly blockSet: Set<BlockDef>
-  private readonly blockStateSet: Set<BlockState>
+  private readonly blockSet: ReadonlySet<BlockDef>
+  private readonly blockStateSet: ReadonlySet<BlockState>
+  private readonly stackHashes: ReadonlySet<number>
+  private readonly boms: readonly BlockOptionalMeta[]
 
-  constructor ()
-  constructor (boms: readonly LookupInput[], considerSilkTouch?: boolean)
   constructor (...boms: BlockOptionalMeta[])
+  constructor (boms: readonly BlockOptionalMeta[], considerSilkTouch?: boolean | null)
   constructor (...blocks: BlockDef[])
-  constructor (...selectors: string[])
+  constructor (blocks: readonly BlockDef[])
+  constructor (...blockNames: string[])
+  constructor (blockNames: readonly string[])
   constructor (...args: unknown[]) {
-    let inputs: LookupInput[]
-    if (args.length > 0 && Array.isArray(args[0])) {
-      // List overload (optionally with considerSilkTouch); see header for silk-touch note.
-      inputs = args[0] as LookupInput[]
+    let boms: BlockOptionalMeta[] = []
+    if (args.length === 0) {
+      boms = []
+    } else if (
+      args.length === 2 &&
+      Array.isArray(args[0]) &&
+      (args[1] === undefined || args[1] === null || typeof args[1] === 'boolean')
+    ) {
+      // Upstream rebuilds each selector with silk-touch-aware drop hashes. The phase-1
+      // BlockOptionalMeta subset has no copy constructor; stackHashes() (when supplied by
+      // Phase 2A) carries the drop hashes instead.
+      boms = (args[0] as unknown[]).map(value => {
+        if (!isBlockOptionalMeta(value)) {
+          throw new Error('Expected BlockOptionalMeta')
+        }
+        return value
+      })
     } else {
-      inputs = args.filter((arg): arg is LookupInput =>
-        typeof arg === 'string' ||
-        arg instanceof BlockOptionalMeta ||
-        (typeof arg === 'object' && arg !== null && 'id' in arg && 'name' in arg)
-      )
+      const values = args.length === 1 && Array.isArray(args[0])
+        ? (args[0] as unknown[])
+        : args
+      if (values.every(isBlockOptionalMeta)) {
+        boms = [...values]
+      } else if (values.every(isBlockDef)) {
+        boms = values.map(block => new BlockOptionalMeta(block))
+      } else if (values.every(value => typeof value === 'string')) {
+        boms = values.map(name => new BlockOptionalMeta(name))
+      } else {
+        throw new Error('Unsupported BlockOptionalMetaLookup constructor arguments')
+      }
     }
-    this.boms = inputs.map(toBlockOptionalMeta)
+
     const blocks = new Set<BlockDef>()
     const blockStates = new Set<BlockState>()
-    for (const bom of this.boms) {
+    const stackHashes = new Set<number>()
+    for (const bom of boms) {
       blocks.add(bom.getBlock())
       for (const state of bom.getAllBlockStates()) {
         blockStates.add(state)
       }
+      const stackHashProvider = bom as unknown as StackHashCapable
+      if (typeof stackHashProvider.stackHashes === 'function') {
+        for (const hash of stackHashProvider.stackHashes.call(bom)) {
+          stackHashes.add(hash)
+        }
+      }
     }
+    this.boms = Object.freeze([...boms])
     this.blockSet = blocks
     this.blockStateSet = blockStates
+    this.stackHashes = stackHashes
   }
 
   has (block: BlockDef): boolean
   has (state: BlockState): boolean
-  has (bom: BlockOptionalMeta, state: BlockState): boolean
-  has (first: BlockDef | BlockState | BlockOptionalMeta, state?: BlockState): boolean {
-    if (first instanceof BlockOptionalMeta) {
-      if (state === undefined) {
-        return this.boms.includes(first)
+  has (stack: ItemLike): boolean
+  has (value: BlockDef | BlockState | ItemLike): boolean {
+    if (isItemLike(value)) {
+      const hashProvider = value as unknown as BaritoneHashCapable
+      if (typeof hashProvider.getBaritoneHash === 'function') {
+        const hash = hashProvider.getBaritoneHash.call(value) - (value.getDamageValue?.() ?? 0)
+        if (this.stackHashes.has(hash)) {
+          return true
+        }
       }
-      return this.boms.includes(first) && first.matches(state)
+      return false
     }
-    if (first instanceof BlockState) {
-      return this.blockStateSet.has(first)
+    if (isBlockDef(value)) {
+      return this.blockSet.has(value)
     }
-    return this.blockSet.has(first)
-  }
-
-  matches (state: BlockState): boolean {
-    return this.blockStateSet.has(state)
+    return this.blockStateSet.has(value)
   }
 
   blocks (): BlockOptionalMeta[] {

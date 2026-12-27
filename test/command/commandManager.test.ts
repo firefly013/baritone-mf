@@ -219,9 +219,11 @@ class FakeHost implements IBaritoneCommandHost {
   readonly selectionManager = new SelectionManager()
   commandManager: CommandManager | undefined
 
+  getToBlockProcess: { getToBlock(destination: BlockOptionalMeta): void, isActive(): boolean, blacklistClosest(): boolean } | undefined
+
   getGetToBlockProcess (): IGetToBlockProcess {
     // undefined models a host without a GetToBlockProcess for the command error-path test.
-    return undefined as unknown as IGetToBlockProcess
+    return this.getToBlockProcess as unknown as IGetToBlockProcess
   }
   getBuilderProcess?: () => { isPaused(): boolean, resume(): void }
   getWorldScanner?: () => { repack(ctx: IPlayerContext): number }
@@ -359,9 +361,15 @@ describe('CommandManager registration and dispatch', () => {
     const { manager } = setup()
     const names = manager.getRegistry().descendingStream().flatMap(command => command.getNames())
     expect(names).toEqual([
-      'help', '?',
-      'set', 'setting', 'settings',
-      'modified', 'mod', 'baritone', 'modifiedsettings',
+      'help',
+      '?',
+      'set',
+      'setting',
+      'settings',
+      'modified',
+      'mod',
+      'baritone',
+      'modifiedsettings',
       'reset',
       'goal',
       'goto',
@@ -369,24 +377,49 @@ describe('CommandManager registration and dispatch', () => {
       'proc',
       'eta',
       'version',
+      'repack',
+      'rescan',
+      'come',
+      'axis',
+      'highway',
       'forcecancel',
-      'pause', 'p', 'paws',
-      'resume', 'r', 'unpause', 'unpaws',
-      'paused',
-      'cancel', 'c', 'stop',
-      'repack', 'rescan',
-      'axis', 'highway',
       'gc',
       'invert',
       'render',
+      'farm',
+      'follow',
+      'pickup',
+      'explorefilter',
       'reloadall',
       'saveall',
-      'waypoints', 'waypoint', 'wp',
+      'explore',
+      'blacklist',
+      'find',
+      'mine',
+      'click',
+      'thisway',
+      'forward',
+      'waypoints',
+      'waypoint',
+      'wp',
       'sethome',
       'home',
-      'sel', 'selection', 's'
+      'sel',
+      'selection',
+      's',
+      'pause',
+      'p',
+      'paws',
+      'resume',
+      'r',
+      'unpause',
+      'unpaws',
+      'paused',
+      'cancel',
+      'c',
+      'stop',
     ])
-    expect(manager.getRegistry().entries[0]?.getNames()[0]).toBe('sel')
+    expect(manager.getRegistry().entries[0]?.getNames()[0]).toBe('cancel')
   })
 
   it('finds commands case-insensitively and exposes command metadata', () => {
@@ -533,9 +566,11 @@ describe('goto and goal commands', () => {
   it('goto delegates block destinations to the GetToBlockProcess hook', () => {
     const { host, manager } = setup()
     const calls: BlockOptionalMeta[] = []
-    host.getGetToBlockProcess = () => ({
-      getToBlock: (destination: BlockOptionalMeta) => calls.push(destination)
-    } as unknown as IGetToBlockProcess)
+    host.getToBlockProcess = {
+      getToBlock: (destination: BlockOptionalMeta) => calls.push(destination),
+      isActive: () => true,
+      blacklistClosest: () => true
+    }
 
     manager.execute('goto stone')
     manager.execute('goto oak_stairs[facing=east,half=top]')
@@ -816,27 +851,57 @@ describe('help, version, proc, eta', () => {
     expect(first).toContain('goto - Go to a coordinate or block')
     expect(first).toContain('path - Start heading towards the goal')
     expect(first).toContain('proc - View process state information')
-    expect(first).toContain('<< | >> 1/4')
+    expect(first).toContain('<< | >> 1/5')
 
     host.logs.length = 0
     manager.execute('help 2')
     const second = texts(host)
     expect(second).toContain('eta - View the current ETA')
     expect(second).toContain('version - View the Baritone version')
+    expect(second).toContain('repack - Re-cache chunks')
+    expect(second).toContain('come - Start heading towards your camera')
+    expect(second).toContain('axis - Set a goal to the axes')
     expect(second).toContain('forcecancel - Force cancel')
-    expect(second).toContain('pause - Pauses Baritone until you use resume')
-    expect(second).toContain('resume - Resumes Baritone after a pause')
-    expect(second).toContain('paused - Tells you if Baritone is paused')
-    expect(second).toContain('cancel - Cancel what Baritone is currently doing')
-    expect(second).toContain('<< | >> 2/4')
+    expect(second).toContain('gc - Call System.gc()')
+    expect(second).toContain('invert - Run away from the current goal')
+    expect(second).toContain('<< | >> 2/5')
+
+    host.logs.length = 0
+    manager.execute('help 3')
+    const third = texts(host)
+    expect(third).toContain('render - Fix glitched chunks')
+    expect(third).toContain('farm - Farm nearby crops')
+    expect(third).toContain('follow - Follow entity things')
+    expect(third).toContain('pickup - Pickup items')
+    expect(third).toContain('explorefilter - Explore chunks from a json')
+    expect(third).toContain('reloadall - Reloads Baritone\'s cache for this world')
+    expect(third).toContain('saveall - Saves Baritone\'s cache for this world')
+    expect(third).toContain('explore - Explore things')
+    expect(third).toContain('<< | >> 3/5')
 
     host.logs.length = 0
     manager.execute('help 4')
     const fourth = texts(host)
+    expect(fourth).toContain('blacklist - Blacklist closest block')
+    expect(fourth).toContain('find - Find positions of a certain block')
+    expect(fourth).toContain('mine - Mine some blocks')
+    expect(fourth).toContain('click - Open click')
+    expect(fourth).toContain('thisway - Travel in your current direction')
+    expect(fourth).toContain('waypoints - Manage waypoints')
+    expect(fourth).toContain('sethome - Sets your home waypoint')
     expect(fourth).toContain('home - Path to your home waypoint')
-    expect(fourth).toContain('sel - WorldEdit-like commands')
-    expect(fourth).toContain('--')
-    expect(fourth).toContain('<< | >> 4/4')
+    expect(fourth).toContain('<< | >> 4/5')
+
+    host.logs.length = 0
+    manager.execute('help 5')
+    const fifth = texts(host)
+    expect(fifth).toContain('sel - WorldEdit-like commands')
+    expect(fifth).toContain('pause - Pauses Baritone until you use resume')
+    expect(fifth).toContain('resume - Resumes Baritone after a pause')
+    expect(fifth).toContain('paused - Tells you if Baritone is paused')
+    expect(fifth).toContain('cancel - Cancel what Baritone is currently doing')
+    expect(fifth).toContain('--')
+    expect(fifth).toContain('<< | >> 5/5')
   })
 
   it('help <command> prints the upstream long description lines', () => {
@@ -871,7 +936,7 @@ describe('help, version, proc, eta', () => {
     host.logs.length = 0
     manager.execute('help 99')
     expect(texts(host)).toContain(
-      'Error at argument #1: Expected a valid page (1-4), but got 99 instead'
+      'Error at argument #1: Expected a valid page (1-5), but got 99 instead'
     )
 
     host.logs.length = 0

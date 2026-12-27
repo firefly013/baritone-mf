@@ -15,8 +15,6 @@ describe('BlockOptionalMetaLookup', () => {
     expect(lookup.blocks()[0]).toBe(top)
     expect(lookup.has(topState)).toBe(true)
     expect(lookup.has(bottomState)).toBe(false)
-    expect(lookup.matches(topState)).toBe(true)
-    expect(lookup.matches(bottomState)).toBe(false)
     // has(Block) matches by block type, independent of the selected states
     expect(lookup.has(BlockState.fromName('oak_slab').getBlock())).toBe(true)
     expect(lookup.has(Blocks.STONE)).toBe(false)
@@ -55,15 +53,6 @@ describe('BlockOptionalMetaLookup', () => {
     const byBlocks = new BlockOptionalMetaLookup([Blocks.STONE, Blocks.DIRT])
     expect(byBlocks.has(BlockState.fromName('stone'))).toBe(true)
     expect(byBlocks.has(BlockState.fromName('dirt'))).toBe(true)
-  })
-
-  it('has(bom, state) checks both lookup membership and the bom match', () => {
-    const stone = new BlockOptionalMeta('stone')
-    const dirt = new BlockOptionalMeta('dirt')
-    const lookup = new BlockOptionalMetaLookup(stone)
-    expect(lookup.has(stone, BlockState.fromName('stone'))).toBe(true)
-    expect(lookup.has(stone, BlockState.fromName('dirt'))).toBe(false)
-    expect(lookup.has(dirt, BlockState.fromName('dirt'))).toBe(false)
   })
 
   it('formats toString like the upstream Arrays.toString list', () => {

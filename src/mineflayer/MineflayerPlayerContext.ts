@@ -30,6 +30,17 @@ const ENTITY_DEFAULT_EYE_HEIGHT = 1.62
 const MOB_ENTITY_TYPES = new Set(['mob', 'hostile', 'animal', 'passive', 'ambient', 'water_creature'])
 // minecraft-data 1.21.4 enderman metadataKeys: index 17 is 'creepy'.
 const ENDERMAN_CREEPY_METADATA_INDEX = 17
+// minecraft-data entity categories that are LivingEntity instances in vanilla.
+const LIVING_ENTITY_TYPES = new Set([
+  'player',
+  'mob',
+  'hostile',
+  'passive',
+  'animal',
+  'ambient',
+  'water_creature',
+  'living'
+])
 
 class MineflayerEntity implements EntityLike {
   private readonly entity: Record<string, any>
@@ -102,8 +113,22 @@ class MineflayerEntity implements EntityLike {
     return metadata[ENDERMAN_CREEPY_METADATA_INDEX] === true
   }
 
+  getType (): string {
+    const name: string = this.entity.name ?? 'unknown'
+    return name.includes(':') ? name : `minecraft:${name}`
+  }
+
+  isLiving (): boolean {
+    return LIVING_ENTITY_TYPES.has(this.entity.type)
+  }
+
   isSneaking (): boolean {
     return this.entity.crouching === true || this.entity.isSneaking === true
+  }
+
+  toString (): string {
+    const position = this.position
+    return `Entity{type=${this.getType()},name=${this.getName()},x=${position.x},y=${position.y},z=${position.z}}`
   }
 }
 
