@@ -264,6 +264,37 @@ describe('installPhysicsExtension', () => {
     expect(bot.entity.pitch).toBeCloseTo(expected.pitch, 12)
   })
 
+  it('swaps physics.playerHeight/playerHalfWidth for swimming and fall-flying during simulation', () => {
+    const bot = makeBot(new Vec3(0.5, 64, 0.5))
+    const world = makeWorld((_x, y) => y >= 60 && y <= 66)
+    ;(bot.physics as any).playerHeight = 1.8
+    ;(bot.physics as any).playerHalfWidth = 0.3
+    const seen: { height: number; halfWidth: number }[] = []
+    bot.physics.simulatePlayer = vi.fn((state: any) => {
+      seen.push({ height: bot.physics.playerHeight, halfWidth: bot.physics.playerHalfWidth })
+      return state
+    })
+    installPhysicsExtension(bot, null)
+
+    // first tick latches swimming -> 0.6 box during the simulation
+    bot.physics.simulatePlayer(makeState(bot, { forward: true, sprint: true }), world)
+    expect(seen[0]).toEqual({ height: 0.6, halfWidth: 0.3 })
+    expect(bot.physics.playerHeight).toBe(1.8)
+    expect(bot.physics.playerHalfWidth).toBe(0.3)
+
+    // leaving swimming restores the standing 1.8 box
+    bot.physics.simulatePlayer(makeState(bot, { forward: true, sprint: false }), world)
+    expect(seen[1]).toEqual({ height: 1.8, halfWidth: 0.3 })
+
+    // fall flying also uses the 0.6 box
+    bot.entity.elytraFlying = true
+    const fallState = makeState(bot)
+    ;(fallState as any).elytraFlying = true
+    bot.physics.simulatePlayer(fallState, makeWorld(() => false))
+    expect(seen[2]).toEqual({ height: 0.6, halfWidth: 0.3 })
+    expect(bot.physics.playerHeight).toBe(1.8)
+  })
+
   it('falls back to direct entity assignment when bot.look is unavailable', () => {
     const bot = makeBot()
     delete bot.look
@@ -332,6 +363,33 @@ describe('physics extension swimming state', () => {
     expect(bot.entity.eyeHeight).toBe(0.4)
   })
 
+  it('detects the eye as underwater at depth 0.30 in the 0.4-eye swim pose (1/9 eye offset)', () => {
+    // Water surface at 64 + 8/9; feet 0.30 below it, swim pose eye height 0.4.
+    const bot = makeBot(new Vec3(0.5, 64 + 8 / 9 - 0.30, 0.5))
+    bot.entity.pose = 'swimming'
+    bot.entity.height = 0.6
+    bot.entity.eyeHeight = 0.4
+    bot.entity.isSwimming = true
+    installPhysicsExtension(bot, null)
+    const world = makeWorld((_x, y) => y >= 60 && y <= 64)
+    const state = makeState(bot, { forward: true, sprint: true })
+
+    bot.physics.simulatePlayer(state, world)
+    // eyeY - 1/9 = feet + 0.2889 is below the 8/9 surface, so the eye counts as submerged
+    expect(bot.entity.isUnderWater).toBe(true)
+    expect(bot.entity.isSwimming).toBe(true)
+  })
+
+  it('does not treat the same 0.30 depth as underwater with the standing 1.62 eye height', () => {
+    const bot = makeBot(new Vec3(0.5, 64 + 8 / 9 - 0.30, 0.5))
+    installPhysicsExtension(bot, null)
+    const world = makeWorld((_x, y) => y >= 60 && y <= 64)
+    const state = makeState(bot)
+
+    bot.physics.simulatePlayer(state, world)
+    expect(bot.entity.isUnderWater).toBe(false)
+  })
+
   it('crouching pose uses 1.27 eye height on land', () => {
     const bot = makeBot(new Vec3(0.5, 64, 0.5))
     bot.entity.onGround = true
@@ -355,6 +413,64 @@ describe('physics extension swimming state', () => {
     bot.physics.simulatePlayer(state, WATER_WORLD())
     expect(bot.entity.isUnderWater).toBe(true)
     expect(bot.entity.isSwimming).toBe(true)
+  })
+})
+
+describe('physics extension fluid surface heights', () => {
+  function simulateWithBlockAt64 (fluidBlock: any) {
+    const bot = makeBot(new Vec3(0.5, 64, 0.5))
+    installPhysicsExtension(bot, null)
+    const world = {
+      getBlock (pos: Vec3) {
+        const y = Math.floor(pos.y)
+        return y === 64 ? fluidBlock : block('air')
+      }
+    }
+    bot.physics.simulatePlayer(makeState(bot), world)
+    return bot.entity.waterHeight
+  }
+
+  it('treats kelp (age 5 metadata) as 8/9 water, not a fluid level', () => {
+    const kelp = {
+      type: 706,
+      name: 'kelp',
+      metadata: 5,
+      getProperties: () => ({ age: '5' }),
+      shapes: []
+    }
+    expect(simulateWithBlockAt64(kelp)).toBeCloseTo(8 / 9 - 0.001, 6)
+  })
+
+  it('treats waterlogged stairs (state index metadata 2) as 8/9 water', () => {
+    const stairs = {
+      type: 184,
+      name: 'oak_stairs',
+      metadata: 2,
+      isWaterlogged: true,
+      shapes: []
+    }
+    expect(simulateWithBlockAt64(stairs)).toBeCloseTo(8 / 9 - 0.001, 6)
+  })
+
+  it('uses the level property for actual water blocks', () => {
+    const waterLevel3 = {
+      type: 35,
+      name: 'water',
+      metadata: 3,
+      getProperties: () => ({ level: '3' }),
+      shapes: []
+    }
+    expect(simulateWithBlockAt64(waterLevel3)).toBeCloseTo(5 / 9 - 0.001, 6)
+  })
+
+  it('derives the water level from stateId - minStateId when properties are absent', () => {
+    const waterLevel2 = {
+      type: 35,
+      name: 'water',
+      stateId: 86 + 2, // water minStateId 86 + level 2
+      shapes: []
+    }
+    expect(simulateWithBlockAt64(waterLevel2)).toBeCloseTo(6 / 9 - 0.001, 6)
   })
 })
 

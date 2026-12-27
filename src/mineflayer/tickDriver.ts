@@ -4,10 +4,13 @@
 // updatePosition sends the tick's position/look packet. So inside this handler:
 //   - TickEvent(IN) refreshes the main-thread BlockStateInterface and dispatches behaviors
 //     (Look -> Pathing -> Inventory -> InputOverride -> Waypoint registration order), which
-//     updates forced inputs/controlState and the look target;
+//     updates forced inputs/controlState and the look target. PathingBehavior.onTick calls
+//     PathingControlManager.preTick() itself; guardedPreTick/guardedPostTick after the dispatch
+//     are no-ops unless a port omitted the call;
 //   - PlayerUpdateEvent(PRE) applies the look target to bot.entity (force-sent with this tick's
-//     packet), then PlayerUpdateEvent(POST) runs in process.nextTick after updatePosition to
-//     restore SERVER rotations / write smoothLook averages and clear the tick's target;
+//     packet), then process.nextTick runs after updatePosition: PlayerUpdateEvent(POST) first
+//     (restore SERVER rotations / write smoothLook averages / clear the tick's target), then
+//     InputOverrideHandler.tickBlockActions() (block_dig/block_place/use_item raycast and packets);
 //   - the BlockStateInterface is cleared at the end of the tick.
 //
 // The commands computed on tick N take effect in the physics simulation of tick N+1, while the
@@ -43,6 +46,8 @@ export interface TickDriverBaritoneLike {
   }
   getInputOverrideHandler(): {
     onTick?(event: TickEvent): void
+    tickBlockActions?(): void
+    setDeferredBlockActions?(enabled: boolean): void
   }
   getPathingControlManager(): IPathingControlManager & {
     preTick?(): void
@@ -85,10 +90,13 @@ export function installTickDriver (
   lookBehavior.attachPhysicsExtension?.(extension)
   const inputOverrideHandler = baritone.getInputOverrideHandler() as {
     setBot?(bot: unknown): void
+    setDeferredBlockActions?(enabled: boolean): void
+    tickBlockActions?(): void
   }
   if (typeof inputOverrideHandler.setBot === 'function') {
     inputOverrideHandler.setBot(bot)
   }
+  inputOverrideHandler.setDeferredBlockActions?.(true)
 
   const gameEventHandler = baritone.getGameEventHandler()
   const controlManager = baritone.getPathingControlManager()
@@ -135,21 +143,29 @@ export function installTickDriver (
 
     const tickEvent = new TickEvent(EventState.PRE, TickType.IN, tickCount++)
 
-    // Refresh BlockStateInterface + dispatch TickEvent(IN) to all registered listeners
-    // (GameEventHandler.onTick assigns baritone.bsi first, then calls every behavior's onTick).
-    guardedPreTick()
+    // 1. TickEvent(IN): GameEventHandler.onTick refreshes the BlockStateInterface and dispatches
+    // to all registered listeners (behaviors run in registration order; PathingBehavior.onTick
+    // calls PathingControlManager.preTick itself). guardedPreTick/guardedPostTick below are
+    // no-ops when the dispatch already called them (PathingControlManager's listener calls
+    // postTick at the end of the dispatch in upstream port order).
     if (typeof gameEventHandler.onTick !== 'function') {
       throw new Error('tickDriver requires a GameEventHandler with onTick')
     }
     gameEventHandler.onTick.call(gameEventHandler, tickEvent)
+    guardedPreTick()
     guardedPostTick()
 
-    // Look output: PRE applies the target rotation via bot.look(..., force=true) / injects the
-    // next simulation's movement target; POST is deferred with process.nextTick so it runs after
-    // mineflayer's updatePosition has sent this tick's position/look packet.
+    // 2. Look output: PRE applies the target rotation via bot.look(..., force=true) / injects the
+    // next simulation's movement target BEFORE mineflayer's synchronous updatePosition sends
+    // this tick's position/look packet.
     gameEventHandler.onPlayerUpdate?.call(gameEventHandler, new PlayerUpdateEvent(EventState.PRE))
+
+    // 3. POST phase: process.nextTick runs after updatePosition. Look POST first (restore SERVER
+    // rotation / smoothLook write-back), then block break/place actions so their objectMouseOver
+    // raycast and block_dig/block_place/use_item packets happen after the look/position packet.
     process.nextTick(() => {
       gameEventHandler.onPlayerUpdate?.call(gameEventHandler, new PlayerUpdateEvent(EventState.POST))
+      inputOverrideHandler.tickBlockActions?.()
     })
 
     // End-of-tick TickEvent(OUT) equivalent: clear the BlockStateInterface. We deliberately do

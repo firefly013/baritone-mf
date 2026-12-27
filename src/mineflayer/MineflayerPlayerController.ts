@@ -229,6 +229,11 @@ export class MineflayerPlayerController implements IPlayerController {
     this.stopDestroyBlock()
   }
 
+  /** Upstream IPlayerControllerMP#setDestroyDelay accessor. */
+  setDestroyDelay (delay: number): void {
+    this.destroyDelay = delay
+  }
+
   clickBlock (loc: BlockPos, face: Direction): boolean {
     return this.startDestroyBlock(loc, face)
   }

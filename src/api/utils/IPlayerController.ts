@@ -34,5 +34,6 @@ export interface IPlayerController {
   processRightClick(player: PlayerLike, world: WorldLike, hand: InteractionHand): InteractionResult
   clickBlock(loc: BlockPos, face: Direction): boolean
   setHittingBlock(hittingBlock: boolean): void
+  setDestroyDelay(delay: number): void
   getBlockReachDistance(): number
 }

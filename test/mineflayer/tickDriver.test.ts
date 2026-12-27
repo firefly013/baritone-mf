@@ -3,10 +3,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { Vec3 } from 'vec3'
 import { Settings } from '../../src/api/Settings'
 import { PlayerUpdateEvent } from '../../src/api/event/events/PlayerUpdateEvent'
-import type { TickEvent } from '../../src/api/event/events/TickEvent'
+import { TickType, type TickEvent } from '../../src/api/event/events/TickEvent'
 import { installTickDriver } from '../../src/mineflayer/tickDriver'
 import { getPhysicsExtension } from '../../src/mineflayer/physicsExtension'
-import type { LookEntityOutput } from '../../src/behavior/LookBehavior'
+import { LookBehavior, type LookEntityOutput } from '../../src/behavior/LookBehavior'
+import { InputOverrideHandler } from '../../src/utils/InputOverrideHandler'
+import { Input } from '../../src/api/utils/input/Input'
+import { Rotation } from '../../src/api/utils/Rotation'
+import { BlockHitResult } from '../../src/api/utils/HitResult'
+import { BlockPos } from '../../src/api/utils/BlockPos'
+import { Direction } from '../../src/api/utils/Direction'
 
 const tick = () => new Promise<void>(resolve => process.nextTick(resolve))
 
@@ -80,8 +86,11 @@ function createHarness () {
     onPlayerUpdate (e: PlayerUpdateEvent): void { events.push(`look.onPlayerUpdate:${e.getState()}`) },
     attachPhysicsExtension (output: LookEntityOutput | null): void { attachedExtension = output }
   }
+  let deferredBlockActions = false
   const inputOverrideHandler = {
-    onTick (_e: TickEvent): void { events.push('input.onTick') }
+    onTick (_e: TickEvent): void { events.push('input.onTick') },
+    setDeferredBlockActions (enabled: boolean): void { deferredBlockActions = enabled },
+    tickBlockActions (): void { events.push('input.tickBlockActions') }
   }
 
   const controlManager = {
@@ -143,30 +152,37 @@ function createHarness () {
     baritone,
     bot,
     getAttachedExtension: () => attachedExtension,
+    isDeferred: () => deferredBlockActions,
     setPathing: (value: boolean) => { pathing = value }
   }
 }
 
 describe('installTickDriver', () => {
-  it('drives TickEvent IN -> preTick -> PathingBehavior.onTick -> behaviors -> postTick -> PlayerUpdate PRE/POST', async () => {
+  it('drives TickEvent IN dispatch (preTick inside PathingBehavior.onTick) -> postTick -> PlayerUpdate PRE/POST -> block actions', async () => {
     const h = createHarness()
     const handle = installTickDriver(h.baritone as any, h.bot)
+    expect(h.isDeferred()).toBe(true)
 
     h.bot.emit('physicsTick')
     expect(h.events).toEqual([
-      'preTick',
       'dispatch',
       'look.onTick',
       'pathing.onTick',
+      'preTick',
       'input.onTick',
       'postTick',
       'playerUpdate:PRE',
       'look.onPlayerUpdate:PRE'
     ])
-    // POST is deferred until after mineflayer's updatePosition has sent this tick's packet
+    // POST and block actions are deferred until after mineflayer's updatePosition sends the packet
     expect(h.events.some(e => e === 'playerUpdate:POST')).toBe(false)
+    expect(h.events.some(e => e === 'input.tickBlockActions')).toBe(false)
     await tick()
-    expect(h.events.slice(-2)).toEqual(['playerUpdate:POST', 'look.onPlayerUpdate:POST'])
+    expect(h.events.slice(-3)).toEqual([
+      'playerUpdate:POST',
+      'look.onPlayerUpdate:POST',
+      'input.tickBlockActions'
+    ])
     // end-of-tick cleanup clears the BlockStateInterface
     expect(h.baritone.bsi).toBeNull()
     handle.uninstall()
@@ -203,5 +219,171 @@ describe('installTickDriver', () => {
 
     handle1.uninstall()
     expect(h.controlManager.preTick).toBe(h.originalPreTick)
+  })
+})
+
+
+interface PacketOrderOptions {
+  click: 'left' | 'right'
+  rightAction?: 'block_place' | 'use_item'
+}
+
+function createPacketOrderHarness (opts: PacketOrderOptions) {
+  const events: string[] = []
+  const settings = new Settings()
+  settings.randomLooking.value = 0
+  settings.randomLooking113.value = 0
+
+  const bot = new EventEmitter() as any
+  bot.entity = {
+    position: new Vec3(0.5, 64, 0.5),
+    velocity: new Vec3(0, 0, 0),
+    yaw: 0,
+    pitch: 0,
+    onGround: true,
+    width: 0.6,
+    height: 1.8,
+    eyeHeight: 1.62,
+    pose: 'standing',
+    isSwimming: false,
+    isUnderWater: false,
+    isInWater: false,
+    isInLava: false,
+    isSprinting: false,
+    effects: {}
+  }
+  bot.physics = {
+    simulatePlayer: vi.fn((state: any) => state),
+    playerHeight: 1.8,
+    playerHalfWidth: 0.3
+  }
+  bot.look = vi.fn((yaw: number, pitch: number, _force?: boolean) => {
+    events.push('lookPacket')
+    bot.entity.yaw = yaw
+    bot.entity.pitch = pitch
+  })
+  bot.getControlState = () => false
+
+  const mainItem = opts.rightAction === 'use_item'
+    ? { type: 1, name: 'stone', count: 1, isEmpty: () => false }
+    : null
+  const playerLike = {
+    getYRot: () => 0,
+    getXRot: () => 0,
+    setYRot: () => {},
+    setXRot: () => {},
+    isFallFlying: () => false,
+    isSwimming: () => false,
+    swing: vi.fn(),
+    isHandsBusy: () => false,
+    getItemInHand: () => mainItem,
+    getInventory: () => ({ offhand: [], items: [], selected: 0, getItem: () => mainItem })
+  }
+
+  const controller = {
+    onPlayerDamageBlock: vi.fn(() => {
+      events.push('block_dig')
+      return true
+    }),
+    setHittingBlock: vi.fn(),
+    resetBlockRemoving: vi.fn(),
+    syncHeldItem: vi.fn(),
+    clickBlock: vi.fn(() => true),
+    hasBrokenBlock: vi.fn(() => false),
+    processRightClickBlock: vi.fn(() => {
+      if (opts.rightAction === 'block_place') {
+        events.push('block_place')
+        return 'SUCCESS'
+      }
+      return 'FAIL'
+    }),
+    processRightClick: vi.fn(() => {
+      events.push('use_item')
+      return 'SUCCESS'
+    }),
+    setDestroyDelay: vi.fn(),
+    windowClick: vi.fn(),
+    getGameType: () => 'survival',
+    getBlockReachDistance: () => 4.5
+  }
+
+  const blockHit = new BlockHitResult(new Vec3(0.5, 64.5, 0.5), Direction.UP, new BlockPos(0, 64, 0))
+  const ctx = {
+    player: () => playerLike,
+    playerController: () => controller,
+    world: () => ({}),
+    objectMouseOver: () => blockHit,
+    settings: () => settings,
+    playerRotations: () => new Rotation(playerLike.getYRot(), playerLike.getXRot())
+  }
+
+  const listeners: Array<{ onTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }> = []
+  const gameEventHandler = {
+    registerEventListener (l: { onTick?(e: TickEvent): void; onPlayerUpdate?(e: PlayerUpdateEvent): void }) {
+      listeners.push(l)
+    },
+    onTick (e: TickEvent): void {
+      for (const l of [...listeners]) l.onTick?.(e)
+    },
+    onPlayerUpdate (e: PlayerUpdateEvent): void {
+      for (const l of [...listeners]) l.onPlayerUpdate?.(e)
+    }
+  }
+
+  const controlManager = {
+    registerProcess: vi.fn(),
+    mostRecentInControl: () => null,
+    mostRecentCommand: () => null,
+    preTick: vi.fn(),
+    postTick: vi.fn()
+  }
+
+  let lookBehavior: LookBehavior
+  let inputHandler: InputOverrideHandler
+  const pathingBehavior = {
+    isPathing: () => true,
+    onTick (e: TickEvent): void {
+      if (e.getType() !== TickType.IN) return
+      controlManager.preTick()
+      lookBehavior.updateTarget(new Rotation(90, 0), true)
+      inputHandler.setInputForceState(Input.CLICK_LEFT, opts.click === 'left')
+      inputHandler.setInputForceState(Input.CLICK_RIGHT, opts.click === 'right')
+    }
+  }
+
+  const baritone: any = {
+    bsi: null,
+    settings: () => settings,
+    getPlayerContext: () => ctx,
+    getGameEventHandler: () => gameEventHandler,
+    getPathingBehavior: () => pathingBehavior,
+    getLookBehavior: () => lookBehavior,
+    getInputOverrideHandler: () => inputHandler,
+    getPathingControlManager: () => controlManager
+  }
+  lookBehavior = new LookBehavior(baritone)
+  inputHandler = new InputOverrideHandler(baritone, bot)
+  listeners.push(lookBehavior, pathingBehavior, inputHandler)
+
+  return { bot, events, baritone, handle: installTickDriver(baritone, bot) }
+}
+
+describe('tickDriver action packet ordering', () => {
+  it.each([
+    ['block_dig', { click: 'left' as const }, 'block_dig'],
+    ['block_place', { click: 'right' as const, rightAction: 'block_place' as const }, 'block_place'],
+    ['use_item', { click: 'right' as const, rightAction: 'use_item' as const }, 'use_item']
+  ])('sends the look/position packet before %s', async (_name, options, expectedAction) => {
+    const h = createPacketOrderHarness(options)
+    h.bot.emit('physicsTick')
+    // Mineflayer's updatePosition runs synchronously after physicsTick returns and sends the
+    // look/position packet containing the rotation applied in PlayerUpdate(PRE).
+    expect(h.events).toEqual(['lookPacket'])
+    h.events.push('positionPacket')
+    // No block action packet may be emitted before the position/look packet is out.
+    expect(h.events).not.toContain(expectedAction)
+    await tick()
+    expect(h.events).toEqual(['lookPacket', 'positionPacket', expectedAction])
+    h.handle.uninstall()
   })
 })
