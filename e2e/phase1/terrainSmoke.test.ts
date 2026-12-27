@@ -39,8 +39,8 @@ describe('phase1 terrain smoke', () => {
     await waitForChunksAround(bot, cleared.start.x, cleared.start.z)
     await waitFor(() => isWithinBlock(bot, cleared.start.x, cleared.start.y, cleared.start.z, 0.2), 5000)
     await waitUntilGrounded(bot)
-    expect((await waitForBlockName(bot, new Vec3(0, 99, 0)))).toBe('stone')
-    expect((await waitForBlockName(bot, new Vec3(0, 99, 12)))).toBe('stone')
+    expect(await waitForBlockName(bot, new Vec3(0, 99, 0), 'stone')).toBe('stone')
+    expect(await waitForBlockName(bot, new Vec3(0, 99, 12), 'stone')).toBe('stone')
 
     const parkour = parkourGapArena(server, player, 3)
     await waitFor(() => isWithinBlock(bot, parkour.start.x, parkour.start.y, parkour.start.z, 0.2), 5000)
