@@ -22,7 +22,7 @@ import type { BlockStateInterface } from '../utils/BlockStateInterface'
 import type { Settings } from './Settings'
 import type { Goal } from './pathing/goals/Goal'
 import type { IElytraProcess } from './process/IElytraProcess'
-import type { ItemLike } from './utils/PlayerLike'
+import type { InventoryBehavior } from '../behavior/InventoryBehavior'
 
 export interface IBaritone {
   getPathingBehavior(): IPathingBehavior
@@ -42,12 +42,11 @@ export interface IBaritone {
   logDirect(message: string): void
   logNotification(message: string, error?: boolean): void
   logDebug(message: string): void
-  /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional for fakes. */
-  getInventoryBehavior?(): {
-    hasGenericThrowaway(): boolean
-    throwaway(select: boolean, desired: (stack: ItemLike) => boolean): boolean
-    attemptToPutOnHotbar(inMainInvy: number, disallowedHotbar: (i: number) => boolean): boolean
-  }
+  /**
+   * InventoryBehavior for this bot (wired by the concrete Baritone; optional so minimal test
+   * doubles without inventory behavior still satisfy IBaritone). Callers fail loudly when absent.
+   */
+  getInventoryBehavior?(): InventoryBehavior
   /** The selection manager for this Baritone instance. */
   getSelectionManager(): ISelectionManager
   getGetToBlockProcess(): IGetToBlockProcess

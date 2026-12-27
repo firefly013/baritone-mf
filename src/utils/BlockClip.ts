@@ -3,9 +3,12 @@
 // ported to operate on WorldLike / BlockState.
 //
 // Notes on adaptation:
-// - BlockState exposes prismarine-block's single `shapes` list (collision shapes); both
-//   `outline` and `collider` use it. `none` ignores blocks. Vanilla's interaction-shape
-//   override (BlockState#getInteractionShape) has no data in prismarine-block and is skipped.
+// - Vanilla ClipContext.Block maps COLLIDER to BlockState#getCollisionShape and OUTLINE to
+//   BlockState#getShape (outline shape). BlockClip uses BlockState#getShapes() (prismarine-block
+//   collision shapes) for `collider` and BlockState#getOutlineShapes() (the vanilla getShape
+//   boxes generated per state from the 1.21.4 server jar) for `outline`; `none` ignores blocks.
+//   BlockState#getInteractionShape is a separate placement-side hook and is not part of
+//   ClipContext.
 // - Fluid shapes are derived from the block state's `level` property/waterlogged state and the
 //   fluid type of the block above, matching FlowingFluid#getShape for water/lava.
 // - `hit at t == 1` (exactly at the end point) is not a hit because vanilla AABB#clip requires
@@ -41,8 +44,8 @@ function frac (value: number): number {
   return value - Mth.floor(value)
 }
 
-function toBox (raw: number[]): Box {
-  // Prismarine collision shapes are already ordered [x1, y1, z1, x2, y2, z2].
+function toBox (raw: readonly number[]): Box {
+  // Both prismarine collision shapes and generated outline shapes are [x1, y1, z1, x2, y2, z2].
   return [raw[0]!, raw[1]!, raw[2]!, raw[3]!, raw[4]!, raw[5]!]
 }
 
@@ -274,7 +277,7 @@ export function clip (world: WorldLike, start: Vec3, end: Vec3, options: ClipOpt
     const state = world.getBlockState(pos)
     let blockHit: BlockHitResult | null = null
     if (options.block !== 'none') {
-      const rawShapes = state.getShapes()
+      const rawShapes = options.block === 'outline' ? state.getOutlineShapes() : state.getShapes()
       if (rawShapes.length > 0) {
         blockHit = clipShape(rawShapes.map(toBox), start, end, pos, delta)
       }

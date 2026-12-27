@@ -5,6 +5,7 @@ import {
   type PrismarineBlock
 } from './BlockRegistry'
 import { mirrorBlockState, rotateBlockState } from './BlockStateTransform'
+import { BLOCK_OUTLINE_SHAPES } from './generated/blockOutlineShapes'
 import type { SchematicMirror, SchematicRotation } from '../api/Settings'
 
 export interface BlockDef {
@@ -63,6 +64,7 @@ export class BlockState {
   private readonly blockDef: BlockDef
   private readonly properties: Record<string, string | number | boolean>
   private readonly shapes: number[][]
+  private readonly outlineShapes: readonly (readonly number[])[]
   private readonly boundingBox: string
   private readonly hardness: number
   private readonly diggable: boolean
@@ -76,6 +78,7 @@ export class BlockState {
     this.blockDef = getBlockDefForStateId(prismarineBlock.stateId)
     this.properties = prismarineBlock.getProperties()
     this.shapes = prismarineBlock.shapes
+    this.outlineShapes = BLOCK_OUTLINE_SHAPES.get(prismarineBlock.stateId) ?? this.shapes
     this.boundingBox = prismarineBlock.boundingBox
     this.hardness = prismarineBlock.hardness
     this.diggable = prismarineBlock.diggable
@@ -173,8 +176,18 @@ export class BlockState {
     return this.fluid
   }
 
+  /** Collision shape (BlockState#getCollisionShape, ClipContext.Block.COLLIDER). */
   getShapes (): number[][] {
     return this.shapes
+  }
+
+  /**
+   * Outline shape (BlockState#getShape, ClipContext.Block.OUTLINE) evaluated in vanilla's empty
+   * world with CollisionContext.empty(), as used by vanilla ray traces and objectMouseOver.
+   * Falls back to the prismarine collision shape table for states where the two coincide.
+   */
+  getOutlineShapes (): readonly (readonly number[])[] {
+    return this.outlineShapes
   }
 
   getBoundingBox (): string {

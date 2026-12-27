@@ -31,10 +31,10 @@ export function findSlotMatchingItem (player: PlayerLike, itemName: string): num
 
 /**
  * Upstream movement code casts IBaritone to Baritone to reach InventoryBehavior. IBaritone
- * keeps the getter optional for test fakes, so narrow it here and fail loudly when absent.
+ * keeps the getter optional for minimal test doubles, so fail loudly when absent.
  */
 export function getInventoryBehavior (baritone: IBaritone): InventoryBehavior {
-  const behavior = baritone.getInventoryBehavior?.() as InventoryBehavior | undefined
+  const behavior = baritone.getInventoryBehavior?.()
   if (behavior === undefined) {
     throw new Error('Baritone.getInventoryBehavior() is not available')
   }
