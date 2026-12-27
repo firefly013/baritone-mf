@@ -219,6 +219,17 @@ describe('CachedRegion', () => {
     expect(region.isCached(0, 0)).toBe(false)
   })
 
+  it('passes its Settings to ChunkPacker', () => {
+    const settings = new Settings()
+    settings.allowWalkOnMagmaBlocks.value = true
+    const region = new CachedRegion(0, 0, OVERWORLD, settings)
+    const snapshot = snapshotOf(0, 0)
+    setBlock(snapshot, 5, 64, 6, BlockState.fromName('magma_block'))
+    setBlock(snapshot, 5, 65, 6, BlockState.fromName('stone'))
+    region.packChunk(snapshot)
+    expect(region.getBlock(5, 64, 6)!.getName()).toBe('stone')
+  })
+
   it('builds chunks through ChunkPacker.packChunk', () => {
     const snapshot = snapshotOf(0, 0)
     setBlock(snapshot, 1, 64, 1, BlockState.fromName('stone'))

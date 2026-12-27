@@ -304,10 +304,10 @@ export function isBlockNormalCube (state: BlockState): boolean {
   return result
 }
 
-export function avoidWalkingInto (state: BlockState): boolean {
+export function avoidWalkingInto (state: BlockState, allowWalkOnMagmaBlocks = false): boolean {
   const name = state.getName()
   return !state.getFluidState().isEmpty() ||
-    name === 'magma_block' || // allowWalkOnMagmaBlocks defaults to false
+    (name === 'magma_block' && !allowWalkOnMagmaBlocks) ||
     name === 'cactus' ||
     name === 'sweet_berry_bush' ||
     name === 'wither_rose' ||
@@ -319,6 +319,18 @@ export function avoidWalkingInto (state: BlockState): boolean {
 
 export function isBottomSlab (state: BlockState): boolean {
   return state.getName().endsWith('_slab') && state.getValue('type') === 'bottom'
+}
+
+/**
+ * ChunkPacker#getPathingBlockType's AIR classification:
+ * block instanceof AirBlock || TallGrassBlock || DoublePlantBlock || FlowerBlock.
+ */
+export function isAirOrPlant (state: BlockState): boolean {
+  const name = state.getName()
+  return isAir(state) ||
+    TALL_GRASS_BLOCKS.has(name) ||
+    DOUBLE_PLANT_BLOCKS.has(name) ||
+    FLOWER_BLOCKS.has(name)
 }
 
 /**
@@ -527,13 +539,7 @@ function computePathingBlockType (state: BlockState): PathingBlockType {
   if (avoidWalkingInto(state) || isBottomSlab(state)) {
     return PathingBlockType.AVOID
   }
-  const name = state.getName()
-  if (
-    state.isAir() ||
-    TALL_GRASS_BLOCKS.has(name) ||
-    DOUBLE_PLANT_BLOCKS.has(name) ||
-    FLOWER_BLOCKS.has(name)
-  ) {
+  if (isAirOrPlant(state)) {
     return PathingBlockType.AIR
   }
   return PathingBlockType.SOLID

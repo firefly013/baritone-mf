@@ -125,6 +125,8 @@ describe('MovementHelper predicates (minimal single-state set)', () => {
     for (const name of ['air', 'stone', 'poppy', 'tall_grass', 'oak_slab']) {
       expect(avoidWalkingInto(state(name)), name).toBe(false)
     }
+    expect(avoidWalkingInto(state('magma_block'), false)).toBe(true)
+    expect(avoidWalkingInto(state('magma_block'), true)).toBe(false)
   })
 
   it('classifies ChunkPacker pathing block types', () => {

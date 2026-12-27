@@ -2,6 +2,8 @@
 
 import { Worker } from 'node:worker_threads'
 import { resolveWorkerEntry } from './resolve'
+import { snapshotSettings } from './settingsSnapshot'
+import type { Settings } from '../api/Settings'
 import type { DimensionInfo } from '../cache/DimensionInfo'
 import type { ChunkSnapshot } from '../utils/WorldView'
 import type { CacheChunkMessage, PackerWorkerResponse } from './protocol'
@@ -23,6 +25,7 @@ function defaultCreateWorker (dimension: DimensionInfo): PackerWorkerLike {
 export class PackerClient {
   private readonly dimension: DimensionInfo
   private readonly createWorker: (dimension: DimensionInfo) => PackerWorkerLike
+  private readonly settings: Settings | undefined
   private worker: PackerWorkerLike | null = null
   private nextId = 1
   private readonly pending = new Map<number, {
@@ -32,10 +35,12 @@ export class PackerClient {
 
   constructor (
     dimension: DimensionInfo,
-    createWorker: (dimension: DimensionInfo) => PackerWorkerLike = defaultCreateWorker
+    createWorker: (dimension: DimensionInfo) => PackerWorkerLike = defaultCreateWorker,
+    settings?: Settings
   ) {
     this.dimension = dimension
     this.createWorker = createWorker
+    this.settings = settings
   }
 
   private ensureWorker (): PackerWorkerLike {
@@ -81,7 +86,12 @@ export class PackerClient {
     const id = this.nextId++
     return new Promise<CacheChunkMessage>((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
-      worker.postMessage({ type: 'pack', id, snapshot })
+      worker.postMessage({
+        type: 'pack',
+        id,
+        snapshot,
+        ...(this.settings === undefined ? {} : { settings: snapshotSettings(this.settings) })
+      })
     })
   }
 

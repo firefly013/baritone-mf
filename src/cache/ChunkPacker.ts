@@ -1,8 +1,16 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/cache/ChunkPacker.java
 
 import { BlockPos } from '../api/utils/BlockPos'
+import { Settings } from '../api/Settings'
 import { PathingBlockType } from '../pathing/PathingBlockType'
 import { BlockState } from '../utils/BlockState'
+import {
+  avoidWalkingInto,
+  isAirOrPlant,
+  isBottomSlab,
+  isWater,
+  possiblyFlowing
+} from '../utils/BlockSemantics'
 import type { ChunkSnapshot, LoadedChunkSource } from '../utils/WorldView'
 import { BitSet, CachedChunk } from './CachedChunk'
 import {
@@ -20,19 +28,56 @@ const AIR_STATE_IDS: ReadonlySet<number> = new Set([
   BlockState.fromName('void_air').stateId
 ])
 
-const BASE_FIRE_BLOCKS = new Set(['fire', 'soul_fire'])
-const TALL_GRASS_BLOCKS = new Set(['short_grass', 'fern'])
-// DoublePlantBlock and its subclass TallFlowerBlock.
-const DOUBLE_PLANT_BLOCKS = new Set([
-  'tall_grass', 'large_fern', 'pitcher_plant',
-  'sunflower', 'lilac', 'rose_bush', 'peony'
+// 1.21.4 Blocks static initializer: BlockBehaviour.Properties#forceSolidOn() / forceSolidOff().
+// Used by BlockStateBase#calculateSolid, which blocksMotion() combines with the
+// COBWEB/BAMBOO_SAPLING exclusions.
+const FORCE_SOLID_ON: ReadonlySet<string> = new Set([
+  'cobweb', 'moving_piston', 'oak_sign', 'spruce_sign', 'birch_sign', 'acacia_sign', 'cherry_sign',
+  'jungle_sign', 'dark_oak_sign', 'pale_oak_sign', 'mangrove_sign', 'bamboo_sign', 'oak_wall_sign',
+  'spruce_wall_sign', 'birch_wall_sign', 'acacia_wall_sign', 'cherry_wall_sign',
+  'jungle_wall_sign', 'dark_oak_wall_sign', 'pale_oak_wall_sign', 'mangrove_wall_sign',
+  'bamboo_wall_sign', 'oak_hanging_sign', 'spruce_hanging_sign', 'birch_hanging_sign',
+  'acacia_hanging_sign', 'cherry_hanging_sign', 'jungle_hanging_sign', 'dark_oak_hanging_sign',
+  'pale_oak_hanging_sign', 'crimson_hanging_sign', 'warped_hanging_sign', 'mangrove_hanging_sign',
+  'bamboo_hanging_sign', 'oak_wall_hanging_sign', 'spruce_wall_hanging_sign',
+  'birch_wall_hanging_sign', 'acacia_wall_hanging_sign', 'cherry_wall_hanging_sign',
+  'jungle_wall_hanging_sign', 'dark_oak_wall_hanging_sign', 'pale_oak_wall_hanging_sign',
+  'mangrove_wall_hanging_sign', 'crimson_wall_hanging_sign', 'warped_wall_hanging_sign',
+  'bamboo_wall_hanging_sign', 'stone_pressure_plate', 'oak_pressure_plate',
+  'spruce_pressure_plate', 'birch_pressure_plate', 'jungle_pressure_plate',
+  'acacia_pressure_plate', 'cherry_pressure_plate', 'dark_oak_pressure_plate',
+  'pale_oak_pressure_plate', 'mangrove_pressure_plate', 'bamboo_pressure_plate', 'oak_fence',
+  'cake', 'chain', 'oak_fence_gate', 'cobblestone_wall', 'mossy_cobblestone_wall',
+  'light_weighted_pressure_plate', 'heavy_weighted_pressure_plate', 'white_banner',
+  'orange_banner', 'magenta_banner', 'light_blue_banner', 'yellow_banner', 'lime_banner',
+  'pink_banner', 'gray_banner', 'light_gray_banner', 'cyan_banner', 'purple_banner', 'blue_banner',
+  'brown_banner', 'green_banner', 'red_banner', 'black_banner', 'white_wall_banner',
+  'orange_wall_banner', 'magenta_wall_banner', 'light_blue_wall_banner', 'yellow_wall_banner',
+  'lime_wall_banner', 'pink_wall_banner', 'gray_wall_banner', 'light_gray_wall_banner',
+  'cyan_wall_banner', 'purple_wall_banner', 'blue_wall_banner', 'brown_wall_banner',
+  'green_wall_banner', 'red_wall_banner', 'black_wall_banner', 'spruce_fence_gate',
+  'birch_fence_gate', 'jungle_fence_gate', 'acacia_fence_gate', 'cherry_fence_gate',
+  'dark_oak_fence_gate', 'pale_oak_fence_gate', 'mangrove_fence_gate', 'bamboo_fence_gate',
+  'turtle_egg', 'dead_tube_coral_block', 'dead_brain_coral_block', 'dead_bubble_coral_block',
+  'dead_fire_coral_block', 'dead_horn_coral_block', 'dead_tube_coral', 'dead_brain_coral',
+  'dead_bubble_coral', 'dead_fire_coral', 'dead_horn_coral', 'dead_tube_coral_fan',
+  'dead_brain_coral_fan', 'dead_bubble_coral_fan', 'dead_fire_coral_fan', 'dead_horn_coral_fan',
+  'dead_tube_coral_wall_fan', 'dead_brain_coral_wall_fan', 'dead_bubble_coral_wall_fan',
+  'dead_fire_coral_wall_fan', 'dead_horn_coral_wall_fan', 'conduit', 'bamboo_sapling', 'bamboo',
+  'brick_wall', 'prismarine_wall', 'red_sandstone_wall', 'mossy_stone_brick_wall', 'granite_wall',
+  'stone_brick_wall', 'mud_brick_wall', 'nether_brick_wall', 'andesite_wall',
+  'red_nether_brick_wall', 'sandstone_wall', 'end_stone_brick_wall', 'diorite_wall', 'bell',
+  'lantern', 'soul_lantern', 'crimson_pressure_plate', 'warped_pressure_plate',
+  'crimson_fence_gate', 'warped_fence_gate', 'crimson_sign', 'warped_sign', 'crimson_wall_sign',
+  'warped_wall_sign', 'blackstone_wall', 'polished_blackstone_brick_wall',
+  'polished_blackstone_pressure_plate', 'polished_blackstone_wall', 'amethyst_cluster',
+  'tuff_wall', 'polished_tuff_wall', 'tuff_brick_wall', 'sculk_vein', 'lightning_rod',
+  'pointed_dripstone', 'cobbled_deepslate_wall', 'polished_deepslate_wall', 'deepslate_tile_wall',
+  'deepslate_brick_wall'
 ])
-// FlowerBlock and its subclasses WitherRoseBlock and EyeblossomBlock.
-const FLOWER_BLOCKS = new Set([
-  'dandelion', 'torchflower', 'poppy', 'blue_orchid', 'allium', 'azure_bluet',
-  'red_tulip', 'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy',
-  'cornflower', 'lily_of_the_valley', 'wither_rose', 'open_eyeblossom',
-  'closed_eyeblossom'
+const FORCE_SOLID_OFF: ReadonlySet<string> = new Set([
+  'ladder', 'snow', 'end_rod', 'chorus_plant', 'chorus_flower', 'azalea', 'flowering_azalea',
+  'big_dripleaf'
 ])
 
 type FluidKind = 'empty' | 'water' | 'lava'
@@ -40,21 +85,22 @@ type FluidKind = 'empty' | 'water' | 'lava'
 interface CachedFluidState {
   readonly kind: FluidKind
   readonly amount: number
-  readonly falling: boolean
 }
 
-const EMPTY_FLUID: CachedFluidState = { kind: 'empty', amount: 0, falling: false }
-const WATER_SOURCE: CachedFluidState = { kind: 'water', amount: 8, falling: false }
-const LAVA_SOURCE: CachedFluidState = { kind: 'lava', amount: 8, falling: false }
+const EMPTY_FLUID: CachedFluidState = { kind: 'empty', amount: 0 }
+const WATER_SOURCE: CachedFluidState = { kind: 'water', amount: 8 }
+const LAVA_SOURCE: CachedFluidState = { kind: 'lava', amount: 8 }
 
 /**
  * Fluid state as LiquidBlock#getFluidState and the FlowingFluid state classes
  * expose it for the block states we can represent. For liquid blocks the block
  * LEVEL maps into the 9-entry list:
- *   0        -> source (amount 8, not falling)
+ *   0        -> source (amount 8)
  *   1..7     -> FlowingFluid.getFlowing(8 - level, false) (amount 8 - level)
  *   8..15    -> FlowingFluid.getFlowing(8, true) (amount 8, falling)
  * Waterlogged blocks and water plants use the WATER source state.
+ * Only the chunk-neighbor flow computation needs the exact amount; the
+ * single-state classification itself uses BlockSemantics#possiblyFlowing.
  */
 function fluidStateOf (state: BlockState): CachedFluidState {
   const name = state.getName()
@@ -63,8 +109,8 @@ function fluidStateOf (state: BlockState): CachedFluidState {
     const rawLevel = Number(state.getValue('level') ?? 0)
     const level = Math.min(Number.isFinite(rawLevel) ? Math.trunc(rawLevel) : 0, 8)
     if (level === 0) return kind === 'water' ? WATER_SOURCE : LAVA_SOURCE
-    if (level < 8) return { kind, amount: 8 - level, falling: false }
-    return { kind, amount: 8, falling: true }
+    if (level < 8) return { kind, amount: 8 - level }
+    return { kind, amount: 8 }
   }
   const fluid = state.getFluidState()
   if (fluid.isEmpty()) return EMPTY_FLUID
@@ -73,50 +119,18 @@ function fluidStateOf (state: BlockState): CachedFluidState {
   return EMPTY_FLUID
 }
 
-/** MovementHelper#possiblyFlowing: FlowingFluid whose getAmount != 8. */
-function possiblyFlowing (fluid: CachedFluidState): boolean {
-  return fluid.kind !== 'empty' && fluid.amount !== 8
-}
-
-/** MovementHelper#isWater: fluid type is WATER or FLOWING_WATER. */
-function isWaterFluid (fluid: CachedFluidState): boolean {
-  return fluid.kind === 'water'
-}
-
-/** MovementHelper#avoidWalkingInto (allowWalkOnMagmaBlocks defaults to false). */
-function avoidWalkingInto (state: BlockState): boolean {
-  const name = state.getName()
-  return !state.getFluidState().isEmpty() ||
-    name === 'magma_block' ||
-    name === 'cactus' ||
-    name === 'sweet_berry_bush' ||
-    name === 'wither_rose' ||
-    BASE_FIRE_BLOCKS.has(name) ||
-    name === 'end_portal' ||
-    name === 'cobweb' ||
-    name === 'bubble_column'
-}
-
-/** MovementHelper#isBottomSlab */
-function isBottomSlab (state: BlockState): boolean {
-  return state.getName().endsWith('_slab') && state.getValue('type') === 'bottom'
-}
-
-/** Upstream checks block instanceof AirBlock / TallGrassBlock / DoublePlantBlock / FlowerBlock. */
-function isAirOrPlantForPacking (state: BlockState): boolean {
-  if (state.isAir()) return true
-  const name = state.getName()
-  return TALL_GRASS_BLOCKS.has(name) || DOUBLE_PLANT_BLOCKS.has(name) || FLOWER_BLOCKS.has(name)
-}
-
 /**
  * Port of BlockStateBase#blocksMotion / calculateSolid for the neighbor check in
- * vanilla FlowingFluid#getFlow. Prismarine supplies collision shapes; for the
- * blocks involved in water flow this matches their occlusion shape.
+ * vanilla FlowingFluid#getFlow. The forceSolidOn/forceSolidOff flags come from
+ * the 1.21.4 Blocks properties table; the remaining solidity fallback uses
+ * prismarine's collision shape bounds (the shapes cached by BlockStateBase for
+ * these blocks).
  */
 function blocksMotion (state: BlockState): boolean {
   const name = state.getName()
   if (name === 'cobweb' || name === 'bamboo_sapling') return false
+  if (FORCE_SOLID_ON.has(name)) return true
+  if (FORCE_SOLID_OFF.has(name)) return false
   if (state.isAir()) return false
   const shapes = state.getShapes()
   if (shapes.length === 0) return false
@@ -166,6 +180,7 @@ const HORIZONTAL_DIRECTIONS: readonly HorizontalDirection[] = [
   { dx: -1, dz: 0 }
 ]
 
+// Vec3#normalize uses (double) 1.0E-5f in 1.21.4 (verified in the server jar mapping).
 const NORMALIZE_EPSILON = Math.fround(1.0E-5)
 const EIGHT_NINTHS = Math.fround(0.8888889)
 
@@ -266,20 +281,20 @@ function getPathingBlockType (
   x: number,
   relY: number,
   z: number,
+  settings: Settings,
   loaded: LoadedChunkSource | undefined
 ): PathingBlockType {
-  const fluid = fluidStateOf(state)
-  if (isWaterFluid(fluid)) {
+  if (isWater(state)) {
     // only water source blocks are plausibly usable, flowing water should be avoid
     // FLOWING_WATER is a waterfall, it doesn't really matter and caching it as AVOID just makes it look wrong
-    if (possiblyFlowing(fluid)) {
+    if (possiblyFlowing(state)) {
       return PathingBlockType.AVOID
     }
     if (
-      (x !== 15 && possiblyFlowing(fluidStateOf(getSnapshotState(snapshot, x + 1, relY, z)))) ||
-      (x !== 0 && possiblyFlowing(fluidStateOf(getSnapshotState(snapshot, x - 1, relY, z)))) ||
-      (z !== 15 && possiblyFlowing(fluidStateOf(getSnapshotState(snapshot, x, relY, z + 1)))) ||
-      (z !== 0 && possiblyFlowing(fluidStateOf(getSnapshotState(snapshot, x, relY, z - 1))))
+      (x !== 15 && possiblyFlowing(getSnapshotState(snapshot, x + 1, relY, z))) ||
+      (x !== 0 && possiblyFlowing(getSnapshotState(snapshot, x - 1, relY, z))) ||
+      (z !== 15 && possiblyFlowing(getSnapshotState(snapshot, x, relY, z + 1))) ||
+      (z !== 0 && possiblyFlowing(getSnapshotState(snapshot, x, relY, z - 1)))
     ) {
       return PathingBlockType.AVOID
     }
@@ -296,14 +311,14 @@ function getPathingBlockType (
     return PathingBlockType.WATER
   }
 
-  if (avoidWalkingInto(state) || isBottomSlab(state)) {
+  if (avoidWalkingInto(state, settings.allowWalkOnMagmaBlocks.value) || isBottomSlab(state)) {
     return PathingBlockType.AVOID
   }
   // We used to do an AABB check here
   // however, this failed in the nether when you were near a nether fortress
   // because fences check their adjacent blocks in the world for their fence connection status to determine AABB shape
   // this caused a nullpointerexception when we saved chunks on unload, because they were unable to check their neighbors
-  if (isAirOrPlantForPacking(state)) {
+  if (isAirOrPlant(state)) {
     return PathingBlockType.AIR
   }
 
@@ -326,6 +341,7 @@ export class ChunkPacker {
   static packChunk (
     snapshot: ChunkSnapshot,
     dimension: DimensionInfo,
+    settings: Settings = new Settings(),
     loaded?: LoadedChunkSource
   ): CachedChunk {
     const height = worldHeight(dimension)
@@ -367,7 +383,7 @@ export class ChunkPacker {
             const stateId = snapshot.states[(relY * 256) + (z * 16) + x]
             const state = stateId === undefined ? AIR : BlockState.fromStateId(stateId)
             const index = CachedChunk.getPositionIndex(x, relY, z)
-            const type = getPathingBlockType(state, snapshot, dimension, x, relY, z, loaded)
+            const type = getPathingBlockType(state, snapshot, dimension, x, relY, z, settings, loaded)
             bitSet.set(index, (type & 0b10) !== 0)
             bitSet.set(index + 1, (type & 0b01) !== 0)
             const block = state.getBlock()

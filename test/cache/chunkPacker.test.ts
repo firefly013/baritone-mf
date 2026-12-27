@@ -1,4 +1,6 @@
+// Ported from Baritone (LGPL-3.0): src/main/java/baritone/cache/ChunkPacker.java
 import { describe, expect, it } from 'vitest'
+import { Settings } from '../../src/api/Settings'
 import { BlockPos } from '../../src/api/utils/BlockPos'
 import { BlockState } from '../../src/utils/BlockState'
 import { Blocks } from '../../src/utils/Blocks'
@@ -80,7 +82,9 @@ describe('ChunkPacker', () => {
       [0, 1, 'seagrass', undefined, PathingBlockType.WATER],
       [1, 1, 'kelp', undefined, PathingBlockType.WATER],
       [2, 1, 'tall_seagrass', undefined, PathingBlockType.WATER],
-      [3, 1, 'wither_rose', undefined, PathingBlockType.AVOID]
+      [3, 1, 'wither_rose', undefined, PathingBlockType.AVOID],
+      [4, 1, 'small_dripleaf', undefined, PathingBlockType.AIR],
+      [5, 1, 'pitcher_crop', undefined, PathingBlockType.AIR]
     ]
     for (const [x, z, name, props, expected] of cases) {
       const one = snapshotOf(OVERWORLD)
@@ -125,9 +129,40 @@ describe('ChunkPacker', () => {
       hasChunk: () => false
     }
     const withoutNeighbors = ChunkPacker.packChunk(snapshot, OVERWORLD)
-    const withNeighbors = ChunkPacker.packChunk(snapshot, OVERWORLD, loaded)
+    const withNeighbors = ChunkPacker.packChunk(snapshot, OVERWORLD, new Settings(), loaded)
     expect(typeAt(withoutNeighbors, 0, 64 - snapshot.minY, 5)).toBe(PathingBlockType.WATER)
     expect(typeAt(withNeighbors, 0, 64 - snapshot.minY, 5)).toBe(PathingBlockType.AVOID)
+  })
+
+  it('honors allowWalkOnMagmaBlocks from Settings', () => {
+    const makeSnapshot = (): ChunkSnapshot => {
+      const snapshot = snapshotOf(OVERWORLD)
+      setBlock(snapshot, 2, 64, 2, state('magma_block'))
+      return snapshot
+    }
+    const defaultChunk = ChunkPacker.packChunk(makeSnapshot(), OVERWORLD)
+    expect(typeAt(defaultChunk, 2, 64 - OVERWORLD.minY, 2)).toBe(PathingBlockType.AVOID)
+
+    const settings = new Settings()
+    settings.allowWalkOnMagmaBlocks.value = true
+    const allowedChunk = ChunkPacker.packChunk(makeSnapshot(), OVERWORLD, settings)
+    expect(typeAt(allowedChunk, 2, 64 - OVERWORLD.minY, 2)).toBe(PathingBlockType.SOLID)
+  })
+
+  it('uses the 1.21.4 forceSolidOn/forceSolidOff flags in the edge flow check', () => {
+    // Oak sign: forceSolidOn with an empty shape, so it blocks motion and the hole below it gets no flow.
+    const signCase = snapshotOf(OVERWORLD)
+    setBlock(signCase, 0, 64, 5, state('water'))
+    setBlock(signCase, 1, 64, 5, state('oak_sign'))
+    setBlock(signCase, 1, 63, 5, state('water'))
+    expect(typeAt(ChunkPacker.packChunk(signCase, OVERWORLD), 0, 64 - OVERWORLD.minY, 5)).toBe(PathingBlockType.WATER)
+
+    // Chorus flower: forceSolidOff with a full cube shape, so it does not block motion and flow goes into the hole.
+    const chorusCase = snapshotOf(OVERWORLD)
+    setBlock(chorusCase, 0, 64, 5, state('water'))
+    setBlock(chorusCase, 1, 64, 5, state('chorus_flower'))
+    setBlock(chorusCase, 1, 63, 5, state('water'))
+    expect(typeAt(ChunkPacker.packChunk(chorusCase, OVERWORLD), 0, 64 - OVERWORLD.minY, 5)).toBe(PathingBlockType.AVOID)
   })
 
   it('stores the top block of each column in the overview and uses the height map', () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { handlePackRequest } from '../../src/worker/packerWorker'
 import { PackerClient, type PackerWorkerLike } from '../../src/worker/packerClient'
 import { ChunkPacker } from '../../src/cache/ChunkPacker'
+import { Settings } from '../../src/api/Settings'
 import { BlockState } from '../../src/utils/BlockState'
 import type { DimensionInfo } from '../../src/cache/DimensionInfo'
 import type { ChunkSnapshot } from '../../src/utils/WorldView'
@@ -63,6 +64,31 @@ describe('PackerClient', () => {
     expect(message.x).toBe(0)
     expect(fake.posted).toHaveLength(1)
     expect(fake.posted[0].type).toBe('pack')
+    await client.terminate()
+  })
+
+  it('threads settings through PackRequestMessage to ChunkPacker', async () => {
+    const settings = new Settings()
+    settings.allowWalkOnMagmaBlocks.value = true
+    const snapshot: ChunkSnapshot = {
+      chunkX: 0,
+      chunkZ: 0,
+      minY: -64,
+      height: 384,
+      states: new Uint16Array(256 * 384)
+    }
+    const set = (x: number, y: number, z: number, name: string): void => {
+      snapshot.states[((y + 64) * 256) + (z * 16) + x] = BlockState.fromName(name).stateId
+    }
+    set(5, 64, 5, 'magma_block')
+    set(5, 65, 5, 'stone')
+
+    const fake = makeFakeWorker()
+    const client = new PackerClient(dim, () => fake.worker, settings)
+    const message = await client.pack(snapshot)
+    const direct = ChunkPacker.packChunk(snapshot, dim, settings)
+    expect(fake.posted[0].settings.allowWalkOnMagmaBlocks).toBe(true)
+    expect(Array.from(message.bytes)).toEqual(Array.from(direct.toByteArray()))
     await client.terminate()
   })
 
