@@ -1,9 +1,10 @@
 // Ported from Baritone (LGPL-3.0): src/api/java/baritone/api/IBaritone.java
 //
-// Phase 1 subset: process getters for processes added in Phase 2+, getSelectionManager(),
-// getCommandManager() and openClick() are added when those modules land.
+// Phase 1 subset: process getters for processes added in Phase 2+ and getCommandManager()
+// are added when those modules land.
 
 import type { IPathingBehavior } from './behavior/IPathingBehavior'
+import type { ISelectionManager } from './selection/ISelectionManager'
 import type { ILookBehavior } from './behavior/ILookBehavior'
 import type { IInputOverrideHandler } from './utils/IInputOverrideHandler'
 import type { IPlayerContext } from './utils/IPlayerContext'
@@ -33,4 +34,6 @@ export interface IBaritone {
   getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
   /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional like getElytraProcess. */
   getInventoryBehavior?(): { hasGenericThrowaway(): boolean }
+  /** The selection manager for this Baritone instance. */
+  getSelectionManager(): ISelectionManager
 }
