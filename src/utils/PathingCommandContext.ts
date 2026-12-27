@@ -1,9 +1,9 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/utils/PathingCommandContext.java
 
 import type { Goal } from '../api/pathing/goals/Goal'
-import type { CalculationContext } from '../pathing/movement/CalculationContext'
 import { PathingCommand } from '../api/process/PathingCommand'
 import type { PathingCommandType } from '../api/process/PathingCommandType'
+import type { CalculationContext } from '../pathing/movement/CalculationContext'
 
 export class PathingCommandContext extends PathingCommand {
   readonly desiredCalcContext: CalculationContext

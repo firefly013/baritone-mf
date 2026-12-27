@@ -16,6 +16,10 @@ import './GoalStrictDirection'
 import './GoalThreeBlocks'
 import './GoalRunAwayNoGoal'
 import './GoalBreak'
+import './GoalAdjacent'
+import './GoalPlace'
+import './GoalBreakFromAbove'
+import './JankyGoalComposite'
 import './GoalXZMaintainY'
 
 /**

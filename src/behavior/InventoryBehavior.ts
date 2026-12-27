@@ -1,5 +1,6 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/behavior/InventoryBehavior.java
 
+import { Vec3 } from 'vec3'
 import { Behavior } from './Behavior'
 import { TickType, type TickEvent } from '../api/event/events/TickEvent'
 import { Blocks } from '../utils/Blocks'
@@ -7,6 +8,9 @@ import { BlockState } from '../utils/BlockState'
 import { BlockPos } from '../api/utils/BlockPos'
 import { BlockStateInterface } from '../utils/BlockStateInterface'
 import { ToolSet } from '../utils/ToolSet'
+import { Direction } from '../api/utils/Direction'
+import { BlockHitResult } from '../api/utils/HitResult'
+import { BlockPlaceContext, blockForBlockItem, getStateForPlacement } from '../utils/BlockPlacement'
 import type { IBaritone } from '../api/IBaritone'
 import type { ItemLike } from '../api/utils/PlayerLike'
 import type { BlockDef } from '../utils/BlockState'
@@ -169,17 +173,38 @@ export class InventoryBehavior extends Behavior {
   }
 
   selectThrowawayForLocation (select: boolean, x: number, y: number, z: number): boolean {
-    // Phase 1: BuilderProcess (placeAt) is not ported yet; skip the maybe-branch like upstream's
-    // null-maybe path. Phase 3 wires the builder hook.
     const host = this.baritone as unknown as { getBuilderProcess?: () => BuilderHook }
     const builder = typeof host.getBuilderProcess === 'function' ? host.getBuilderProcess() : undefined
     let maybe: BlockState | null = null
     if (builder !== undefined) {
-      const existing = BlockStateInterface.get(this.ctx, new BlockPos(x, y, z))
+      const existing = this.baritone.bsi?.get0(x, y, z) ??
+        BlockStateInterface.get(this.ctx, new BlockPos(x, y, z))
       maybe = builder.placeAt(x, y, z, existing)
     }
-    if (maybe !== null && this.throwaway(select, stack => stack.name === maybe!.getBlock().name)) {
+    const player = this.ctx.player()
+    const placementContext = (stack: ItemLike): BlockPlaceContext => {
+      const pos = player.position()
+      const hit = new BlockHitResult(
+        new Vec3(pos.x, pos.y, pos.z),
+        Direction.UP,
+        this.ctx.playerFeet(),
+        false
+      )
+      return new BlockPlaceContext(this.ctx.world(), player, 'main_hand', stack, hit)
+    }
+    if (maybe !== null && this.throwaway(select, stack => {
+      const block = blockForBlockItem(stack)
+      if (block === null) return false
+      const wouldBePlaced = getStateForPlacement(block, placementContext(stack))
+      return wouldBePlaced !== null && wouldBePlaced.stateId === maybe!.stateId
+    })) {
       return true // gotem
+    }
+    if (maybe !== null && this.throwaway(select, stack => {
+      const block = blockForBlockItem(stack)
+      return block !== null && block.id === maybe!.getBlock().id
+    })) {
+      return true
     }
     for (const itemName of this.baritone.settings().acceptableThrowawayItems.value) {
       if (this.throwaway(select, stack => stack.name === itemName)) {

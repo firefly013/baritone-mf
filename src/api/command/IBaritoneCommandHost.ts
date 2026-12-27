@@ -34,9 +34,6 @@ export interface IBaritoneCommandHost extends IBaritone {
   /** Phase 2 hook: upstream Minecraft.gameDirectory used by `explorefilter`. */
   getGameDirectory?(): string | undefined
 
-  /** Phase 3 hook: upstream IBaritone.getBuilderProcess() used by the pause/resume commands. */
-  getBuilderProcess?(): { isPaused(): boolean, resume(): void } | undefined
-
   /** Phase 2 hook: upstream BaritoneAPI.getProvider().getWorldScanner() used by `path` and `mine`. */
   getWorldScanner?(): { repack(ctx: IPlayerContext): number } | undefined
 }

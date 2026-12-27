@@ -17,6 +17,8 @@ export interface WorldLike extends LoadedChunkSource {
   getMinY(): number
   getMaxY(): number
   getHeight(): number
+  /** Upstream Level#getSeaLevel(): actual dimension sea level from the server's level data. */
+  getSeaLevel?(): number
   isLoaded(x: number, z: number): boolean
   clip(start: Vec3, end: Vec3, options: ClipOptions): HitResult
   getWorldBorder?(): WorldBorderLike

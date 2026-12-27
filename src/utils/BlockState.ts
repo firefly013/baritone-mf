@@ -188,6 +188,16 @@ export class BlockState {
   isDiggable (): boolean {
     return this.diggable
   }
+
+  /** Mirrors vanilla StateHolder#toString: Block{minecraft:name}[prop=value,...]. */
+  toString (): string {
+    let result = `Block{minecraft:${this.blockName}}`
+    const entries = Object.entries(this.properties)
+    if (entries.length > 0) {
+      result += '[' + entries.map(([key, value]) => `${key}=${String(value)}`).join(',') + ']'
+    }
+    return result
+  }
 }
 
 export { Blocks, blockByName } from './Blocks'

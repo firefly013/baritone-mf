@@ -1,6 +1,6 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/command/defaults/SelCommand.java
-// (SelectionRenderer and the schematic payloads of fill/copy/paste belong to Phase 3; argument
-// parsing, validation and the selection-management actions are ported fully.)
+// (SelectionRenderer is client-only and omitted; fill/copy/paste construct and hand schematics to
+// BuilderProcess, matching upstream.)
 
 import type { IBaritoneCommandHost } from '../../api/command/IBaritoneCommandHost'
 import type { IArgConsumer } from '../../api/command/argument/IArgConsumer'
@@ -11,14 +11,29 @@ import { TabCompleteHelper } from '../../api/command/helpers/TabCompleteHelper'
 import type { ISelection } from '../../api/selection/ISelection'
 import type { ISelectionManager } from '../../api/selection/ISelectionManager'
 import { BetterBlockPos } from '../../api/utils/BetterBlockPos'
-import type { Direction } from '../../api/utils/Direction'
+import { BlockPos } from '../../api/utils/BlockPos'
+import { Direction } from '../../api/utils/Direction'
 import { BlockOptionalMeta } from '../../api/utils/BlockOptionalMeta'
+import { BlockOptionalMetaLookup } from '../../api/utils/BlockOptionalMetaLookup'
+import { CompositeSchematic } from '../../api/schematic/CompositeSchematic'
+import { FillSchematic } from '../../api/schematic/FillSchematic'
+import { MaskSchematic } from '../../api/schematic/MaskSchematic'
+import { ReplaceSchematic } from '../../api/schematic/ReplaceSchematic'
+import { ShellSchematic } from '../../api/schematic/ShellSchematic'
+import { StaticSchematic } from '../../api/schematic/StaticSchematic'
+import { WallsSchematic } from '../../api/schematic/WallsSchematic'
+import { CylinderMask } from '../../api/schematic/mask/shape/CylinderMask'
+import { SphereMask } from '../../api/schematic/mask/shape/SphereMask'
+import type { ISchematic } from '../../api/schematic/ISchematic'
+import { BlockStateInterface } from '../../utils/BlockStateInterface'
 import { Blocks } from '../../utils/BlockState'
+import type { BlockState } from '../../utils/BlockState'
 import { ForAxis } from '../datatypes/ForAxis'
 import { ForBlockOptionalMeta } from '../datatypes/ForBlockOptionalMeta'
 import { ForDirection } from '../datatypes/ForDirection'
 import { RelativeBlockPos } from '../datatypes/RelativeBlockPos'
 import { Command } from '../Command'
+import { requireBuilderProcess } from './buildFileSupport'
 
 class Action {
   static readonly POS1 = new Action(['pos1', 'p1', '1'])
@@ -155,7 +170,8 @@ class TransformTarget {
 export class SelCommand extends Command {
   private readonly manager: ISelectionManager
   private pos1: BetterBlockPos | null = null
-  private clipboard: unknown | null = null
+  private clipboard: CompositeSchematic | null = null
+  private clipboardOffset: BlockPos | null = null
 
   constructor (baritone: IBaritoneCommandHost) {
     super(baritone, 'sel', 'selection', 's')
@@ -205,7 +221,8 @@ export class SelCommand extends Command {
       let type: BlockOptionalMeta = action === Action.CLEARAREA
         ? new BlockOptionalMeta(Blocks.AIR)
         : args.getDatatypeFor(ForBlockOptionalMeta.INSTANCE)
-
+      let replaces: BlockOptionalMetaLookup | null = null
+      let alignment: Direction.Axis = Direction.Axis.Y
       if (action === Action.REPLACE) {
         args.requireMin(1)
         const replacesList: BlockOptionalMeta[] = [type]
@@ -213,12 +230,10 @@ export class SelCommand extends Command {
           replacesList.push(args.getDatatypeFor(ForBlockOptionalMeta.INSTANCE))
         }
         type = args.getDatatypeFor(ForBlockOptionalMeta.INSTANCE)
-        void replacesList
+        replaces = new BlockOptionalMetaLookup(replacesList)
       } else if (action === Action.CYLINDER || action === Action.HCYLINDER) {
         args.requireMax(1)
-        if (args.hasAny()) {
-          args.getDatatypeFor(ForAxis.INSTANCE)
-        }
+        alignment = args.hasAny() ? args.getDatatypeFor(ForAxis.INSTANCE) : Direction.Axis.Y
       } else {
         args.requireMax(0)
       }
@@ -227,6 +242,7 @@ export class SelCommand extends Command {
         throw new CommandInvalidStateException('No selections')
       }
       let origin = selections[0]!.min()
+      const composite = new CompositeSchematic(0, 0, 0)
       for (const selection of selections) {
         const min = selection.min()
         origin = new BetterBlockPos(
@@ -235,30 +251,96 @@ export class SelCommand extends Command {
           Math.min(origin.z, min.z)
         )
       }
-      void type
-      void origin
-      throw new CommandInvalidStateException('Schematic building is not available')
+      for (const selection of selections) {
+        const size = selection.size()
+        const min = selection.min()
+        const create = (fill: ISchematic): ISchematic => {
+          const w = fill.widthX()
+          const h = fill.heightY()
+          const l = fill.lengthZ()
+          switch (action) {
+            case Action.WALLS:
+              return new WallsSchematic(fill)
+            case Action.SHELL:
+              return new ShellSchematic(fill)
+            case Action.REPLACE:
+              return new ReplaceSchematic(fill, replaces!)
+            case Action.SPHERE:
+              return MaskSchematic.create(fill, new SphereMask(w, h, l, true).compute())
+            case Action.HSPHERE:
+              return MaskSchematic.create(fill, new SphereMask(w, h, l, false).compute())
+            case Action.CYLINDER:
+              return MaskSchematic.create(fill, new CylinderMask(w, h, l, true, alignment).compute())
+            case Action.HCYLINDER:
+              return MaskSchematic.create(fill, new CylinderMask(w, h, l, false, alignment).compute())
+            default:
+              // Silent fail
+              return fill
+          }
+        }
+        const schematic = create(new FillSchematic(size.getX(), size.getY(), size.getZ(), type))
+        composite.put(schematic, min.x - origin.x, min.y - origin.y, min.z - origin.z)
+      }
+      requireBuilderProcess(this.baritone).build('Fill', composite, origin)
+      this.logDirect('Filling now')
     } else if (action === Action.COPY) {
       const playerPos = this.ctx.viewerPos()
-      if (args.hasAny()) {
-        args.getDatatypePost(RelativeBlockPos.INSTANCE, playerPos)
-      }
+      const pos = args.hasAny()
+        ? args.getDatatypePost(RelativeBlockPos.INSTANCE, playerPos)
+        : playerPos
       args.requireMax(0)
       const selections = this.manager.getSelections()
       if (selections.length < 1) {
         throw new CommandInvalidStateException('No selections')
       }
-      throw new CommandInvalidStateException('Schematic building is not available')
+      const bsi = new BlockStateInterface(this.ctx.world(), this.ctx.worldData(), {
+        useTheRealWorld: !this.baritone.settings().pathThroughCachedOnly.value,
+        worldBorder: this.ctx.world().getWorldBorder?.()
+      })
+      let origin = selections[0]!.min()
+      const composite = new CompositeSchematic(0, 0, 0)
+      for (const selection of selections) {
+        const min = selection.min()
+        origin = new BetterBlockPos(
+          Math.min(origin.x, min.x),
+          Math.min(origin.y, min.y),
+          Math.min(origin.z, min.z)
+        )
+      }
+      for (const selection of selections) {
+        const size = selection.size()
+        const min = selection.min()
+        const blockstates: BlockState[][][] = new Array(size.getX())
+        for (let x = 0; x < size.getX(); x++) {
+          blockstates[x] = new Array(size.getZ())
+          for (let z = 0; z < size.getZ(); z++) {
+            blockstates[x]![z] = new Array<BlockState>(size.getY())
+            for (let y = 0; y < size.getY(); y++) {
+              blockstates[x]![z]![y] = bsi.get0(min.x + x, min.y + y, min.z + z)
+            }
+          }
+        }
+        const schematic = new StaticSchematic(blockstates)
+        composite.put(schematic, min.x - origin.x, min.y - origin.y, min.z - origin.z)
+      }
+      this.clipboard = composite
+      this.clipboardOffset = origin.subtract(pos)
+      this.logDirect('Selection copied')
     } else if (action === Action.PASTE) {
       const playerPos = this.ctx.viewerPos()
-      if (args.hasAny()) {
-        args.getDatatypePost(RelativeBlockPos.INSTANCE, playerPos)
-      }
+      const pos = args.hasAny()
+        ? args.getDatatypePost(RelativeBlockPos.INSTANCE, playerPos)
+        : playerPos
       args.requireMax(0)
       if (this.clipboard === null) {
         throw new CommandInvalidStateException('You need to copy a selection first')
       }
-      throw new CommandInvalidStateException('Schematic building is not available')
+      requireBuilderProcess(this.baritone).build(
+        'Paste',
+        this.clipboard,
+        pos.offset(this.clipboardOffset!)
+      )
+      this.logDirect('Building now')
     } else if (action === Action.EXPAND || action === Action.CONTRACT || action === Action.SHIFT) {
       args.requireExactly(3)
       const transformTarget = TransformTarget.getByName(args.getString())

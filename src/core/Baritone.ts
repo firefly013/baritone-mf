@@ -5,7 +5,7 @@
 // (src/mineflayer/plugin.ts) constructs this, installs the tick driver and wires bot events.
 
 import { EventEmitter } from 'node:events'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Bot } from 'mineflayer'
 import type { IBaritone } from '../api/IBaritone'
 import type { IBaritoneCommandHost } from '../api/command/IBaritoneCommandHost'
@@ -31,6 +31,7 @@ import { FarmProcess } from '../process/FarmProcess'
 import { InventoryPauserProcess } from '../process/InventoryPauserProcess'
 import { BackfillProcess } from '../process/BackfillProcess'
 import { ElytraProcess } from '../process/ElytraProcess'
+import { BuilderProcess } from '../process/BuilderProcess'
 import type { IElytraProcess } from '../api/process/IElytraProcess'
 import { SelectionManager } from '../selection/SelectionManager'
 import { FasterWorldScanner } from '../cache/FasterWorldScanner'
@@ -96,6 +97,7 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
   readonly mineProcess: MineProcess
   readonly customGoalProcess: CustomGoalProcess
   readonly getToBlockProcess: GetToBlockProcess
+  readonly builderProcess: BuilderProcess
   readonly exploreProcess: ExploreProcess
   readonly farmProcess: FarmProcess
   readonly inventoryPauserProcess: InventoryPauserProcess
@@ -162,6 +164,7 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
     this.mineProcess = this.registerProcess(new MineProcess(this))
     this.customGoalProcess = this.registerProcess(new CustomGoalProcess(this))
     this.getToBlockProcess = this.registerProcess(new GetToBlockProcess(this))
+    this.builderProcess = this.registerProcess(new BuilderProcess(this))
     this.exploreProcess = this.registerProcess(new ExploreProcess(this))
     this.farmProcess = this.registerProcess(new FarmProcess(this))
     this.inventoryPauserProcess = this.registerProcess(new InventoryPauserProcess(this))
@@ -200,6 +203,10 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
     return this.getToBlockProcess
   }
 
+  getBuilderProcess (): BuilderProcess {
+    return this.builderProcess
+  }
+
   getExploreProcess (): ExploreProcess {
     return this.exploreProcess
   }
@@ -223,6 +230,11 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
   /** Upstream BaritoneAPI.getProvider().getWorldScanner(). */
   getWorldScanner (): FasterWorldScanner {
     return FasterWorldScanner.INSTANCE
+  }
+
+  /** Upstream Minecraft.gameDirectory (the data directory lives in <gameDirectory>/baritone). */
+  getGameDirectory (): string {
+    return dirname(this.options.dataDir)
   }
 
   getWorldProvider (): WorldProvider {
