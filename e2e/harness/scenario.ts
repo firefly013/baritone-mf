@@ -32,8 +32,11 @@ export function runScenario(
       bot = await BotHarness.connect({ port: server.port, username: options.username, version })
       await fn({ server, bot })
     } finally {
-      if (bot) await disconnectBot(bot)
-      await server.stop()
+      try {
+        if (bot) await disconnectBot(bot)
+      } finally {
+        await server.stop()
+      }
     }
   })
 }
