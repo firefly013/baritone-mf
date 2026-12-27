@@ -3,7 +3,14 @@ import { Chunk } from './Chunk'
 import { JavaRandom } from './JavaRandom'
 import { NoiseGeneratorOctaves } from './NoiseGeneratorOctaves'
 
-/** The nether's terrain shape for a seed, as Minecraft generated it and the native library ported it. */
+/**
+ * The nether's terrain shape for a seed, as the native library ported it. This is upstream
+ * Baritone's exact generator (babbaj/nether-pathfinder); it matches the reference Java bit-for-bit
+ * but is a legacy scalar-noise layout, not a port of modern vanilla nether generation: it has no
+ * multi-noise biomes, surface rules, features or structures, its lava sea is solid through y=32
+ * (1.21.4 vanilla stops at y=31), and its roof/bedrock shape differs. With elytraPredictTerrain,
+ * unloaded terrain is therefore only approximate.
+ */
 export class ChunkGeneratorHell {
   private constructor (
     private readonly lperlinNoise1: NoiseGeneratorOctaves,
