@@ -23,6 +23,7 @@ import type { IPathExecutor } from '../../src/api/pathing/path/IPathExecutor'
 import type { IPathFinder } from '../../src/api/pathing/calc/IPathFinder'
 import type { IPathingControlManager } from '../../src/api/pathing/calc/IPathingControlManager'
 import type { ICustomGoalProcess } from '../../src/api/process/ICustomGoalProcess'
+import type { IGetToBlockProcess } from '../../src/api/process/IGetToBlockProcess'
 import { DEFAULT_PRIORITY, type IBaritoneProcess } from '../../src/api/process/IBaritoneProcess'
 import { PathingCommand } from '../../src/api/process/PathingCommand'
 import { PathingCommandType } from '../../src/api/process/PathingCommandType'
@@ -218,7 +219,10 @@ class FakeHost implements IBaritoneCommandHost {
   readonly selectionManager = new SelectionManager()
   commandManager: CommandManager | undefined
 
-  getGetToBlockProcess?: () => { getToBlock(destination: BlockOptionalMeta): void }
+  getGetToBlockProcess (): IGetToBlockProcess {
+    // undefined models a host without a GetToBlockProcess for the command error-path test.
+    return undefined as unknown as IGetToBlockProcess
+  }
   getBuilderProcess?: () => { isPaused(): boolean, resume(): void }
   getWorldScanner?: () => { repack(ctx: IPlayerContext): number }
 
@@ -531,7 +535,7 @@ describe('goto and goal commands', () => {
     const calls: BlockOptionalMeta[] = []
     host.getGetToBlockProcess = () => ({
       getToBlock: (destination: BlockOptionalMeta) => calls.push(destination)
-    })
+    } as unknown as IGetToBlockProcess)
 
     manager.execute('goto stone')
     manager.execute('goto oak_stairs[facing=east,half=top]')
