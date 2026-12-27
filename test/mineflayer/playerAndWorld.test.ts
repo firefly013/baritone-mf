@@ -159,6 +159,24 @@ describe('MineflayerPlayer', () => {
     expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.12)
   })
 
+  it('reads movement speed with the client-side sprinting modifier', () => {
+    const bot = makeBot({ entity: { attributes: { 'minecraft:movement_speed': { value: 0.1, modifiers: [] } } } })
+    const player = new MineflayerPlayer(bot)
+    expect(player.getSpeed()).toBeCloseTo(0.1)
+    ;(bot.entity as any).isSprinting = true
+    expect(player.getSpeed()).toBeCloseTo(0.13)
+    ;(bot.entity as any).attributes['minecraft:movement_speed'].modifiers.push({
+      uuid: '662a6b8d-da3e-4c1c-8813-96ea6097278d',
+      operation: 2,
+      amount: 0.3
+    })
+    expect(player.getSpeed()).toBeCloseTo(0.13)
+    ;(bot.entity as any).attributes = undefined
+    expect(player.getSpeed()).toBeCloseTo(0.13) // default player speed with sprinting
+    ;(bot.entity as any).isSprinting = false
+    expect(player.getSpeed()).toBeCloseTo(0.1)
+  })
+
   it('detects climbable blocks and a non-colliding bounding box', () => {
     const bot = makeBot()
     const player = new MineflayerPlayer(bot)

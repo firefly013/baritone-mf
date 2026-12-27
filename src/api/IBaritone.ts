@@ -31,4 +31,6 @@ export interface IBaritone {
   logDebug(message: string): void
   /** Phase 4 adds the full IElytraProcess; the CustomGoalProcess hook is optional until then. */
   getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
+  /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional like getElytraProcess. */
+  getInventoryBehavior?(): { hasGenericThrowaway(): boolean }
 }

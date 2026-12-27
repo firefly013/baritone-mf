@@ -7,4 +7,6 @@ export interface IInputOverrideHandler extends IBehavior {
   isInputForcedDown(input: Input): boolean
   setInputForceState(input: Input, forced: boolean): void
   clearAllKeys(): void
+  /** Concrete InputOverrideHandler exposes this; used by PathExecutor#cancel. */
+  getBlockBreakHelper?(): { stopBreakingBlock(): void }
 }
