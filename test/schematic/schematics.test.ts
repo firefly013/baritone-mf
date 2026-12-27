@@ -604,6 +604,34 @@ describe('SubstituteSchematic', () => {
     }))
     expect(sub.desiredState(4, 0, 0, null, [])).toBe(state('oak_stairs'))
   })
+
+  it('copies properties only when the target block shares the same Property definition', () => {
+    const source = makeStatic(3, 1, 1, () => state('observer', { facing: 'east', powered: true }))
+    const sub = new SubstituteSchematic(source, new Map<BlockDef, readonly BlockDef[]>([
+      [block('observer'), [block('oak_stairs'), block('furnace'), block('wheat')]]
+    ]))
+    // observer facing is 6-way FACING; stairs facing is 4-way HORIZONTAL_FACING -> not the same
+    // Property instance in vanilla, so setValue skips it and the default (north) remains.
+    const toStairs = sub.desiredState(0, 0, 0, null, [state('oak_stairs')])
+    expect(toStairs).toBe(state('oak_stairs', { facing: 'north', half: 'bottom', shape: 'straight' }))
+    // furnace shares the 4-way horizontal facing property with stairs (same value set)
+    const furnaceEast = makeStatic(2, 1, 1, () => state('furnace', { facing: 'east', lit: false }))
+    const sub2 = new SubstituteSchematic(furnaceEast, new Map<BlockDef, readonly BlockDef[]>([
+      [block('furnace'), [block('oak_stairs')]]
+    ]))
+    expect(sub2.desiredState(0, 0, 0, null, [state('oak_stairs')])).toBe(state('oak_stairs', {
+      facing: 'east', half: 'bottom', shape: 'straight'
+    }))
+    // observer powered (bool) exists on stairs? no: stairs has no powered. age/values differ:
+    const cocoa = makeStatic(2, 1, 1, () => state('cocoa', { age: 2, facing: 'east' }))
+    const sub3 = new SubstituteSchematic(cocoa, new Map<BlockDef, readonly BlockDef[]>([
+      [block('cocoa'), [block('wheat')]]
+    ]))
+    // cocoa age has 3 values, wheat age has 8 -> different Property definitions, age skipped
+    expect(sub3.desiredState(0, 0, 0, null, [state('wheat')])).toBe(state('wheat', { age: 0 }))
+    // unplaceable fallback still returns the substitute's default state
+    expect(sub.desiredState(0, 0, 0, null, [])).toBe(state('oak_stairs'))
+  })
 })
 
 describe('ShellSchematic and WallsSchematic', () => {

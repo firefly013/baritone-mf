@@ -1,11 +1,28 @@
 // Ported from Baritone (LGPL-3.0): src/api/java/baritone/api/schematic/SubstituteSchematic.java
 
 import { BlockState, Blocks, type BlockDef } from '../../utils/BlockState'
+import { getRegistryBlock, type BlockStatePropertyDef } from '../../utils/BlockRegistry'
 import { AbstractSchematic } from './AbstractSchematic'
 import type { ISchematic } from './ISchematic'
 
 function sameBlock (a: BlockDef, b: BlockDef): boolean {
   return a.id === b.id && a.name === b.name
+}
+
+// Vanilla StateHolder#setValue resolves properties by Property instance identity
+// (Reference2ObjectArrayMap), not by name: two blocks can share a property name while using
+// different Property definitions (e.g. 6-way FACING on observer vs 4-way facing on stairs,
+// or 3-value cocoa age vs 8-value crop age). Property definitions have no stable identity in
+// minecraft-data, so identity is modelled by the definition itself: name, value type and the
+// exact set of accepted values.
+function propertySignature (def: BlockStatePropertyDef): string {
+  if (def.values === undefined) {
+    return `${def.name}|${def.type}|${def.num_values}`
+  }
+  const values = def.type === 'int'
+    ? [...def.values].sort((a, b) => Number(a) - Number(b))
+    : [...def.values].sort()
+  return `${def.name}|${def.type}|${values.join(',')}`
 }
 
 export class SubstituteSchematic extends AbstractSchematic {
@@ -80,14 +97,20 @@ export class SubstituteSchematic extends AbstractSchematic {
     if (cached !== undefined) {
       return cached
     }
+    const sourceDefs = new Map(
+      (getRegistryBlock(state.getBlock().name).states ?? [])
+        .map(def => [def.name, propertySignature(def)] as const)
+    )
+    const targetDefs = new Map(
+      (getRegistryBlock(block.name).states ?? [])
+        .map(def => [def.name, propertySignature(def)] as const)
+    )
     const copied: Record<string, string | number | boolean> = {}
     for (const [property, value] of Object.entries(state.getProperties())) {
-      try {
-        BlockState.fromName(block.name, { ...copied, [property]: value })
+      const sourceSignature = sourceDefs.get(property)
+      const targetSignature = targetDefs.get(property)
+      if (sourceSignature !== undefined && sourceSignature === targetSignature) {
         copied[property] = value
-      } catch {
-        // Upstream catches IllegalArgumentException: the property does not exist
-        // (or does not accept this value) on the target block.
       }
     }
     const newState = BlockState.fromName(block.name, copied)

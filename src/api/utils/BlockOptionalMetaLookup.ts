@@ -87,7 +87,7 @@ export class BlockOptionalMetaLookup {
   }
 
   blocks (): BlockOptionalMeta[] {
-    return this.boms
+    return [...this.boms]
   }
 
   toString (): string {
