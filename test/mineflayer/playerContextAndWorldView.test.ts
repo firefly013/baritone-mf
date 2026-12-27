@@ -173,6 +173,42 @@ describe('MineflayerPlayerContext', () => {
     expect(blockHit.getDirection().name).toBe('up')
   })
 
+  it('ray-traces objectMouseOver against crop outline shapes (wheat age 0)', () => {
+    const bot = makeBot()
+    const wheat = BlockState.fromName('wheat', { age: 0 })
+    ;(bot.world as unknown as { getColumn: (cx: number, cz: number) => unknown }).getColumn =
+      (cx: number, cz: number) => (cx === 0 && cz === 0 ? {
+        minY: -64,
+        worldHeight: 384,
+        getBlockStateId (pos: Vec3): number {
+          return pos.x === 5 && pos.y === 64 && pos.z === 5 ? wheat.stateId : 0
+        }
+      } : null)
+    ;(bot.entity.position as Vec3).set(5.5, 65, 5.5)
+    ;(bot.entity as any).pitch = -Math.PI / 2
+    const { baritone } = makeBaritone({} as IWorldData)
+    const ctx = new MineflayerPlayerContext(baritone, bot)
+    const hit = ctx.objectMouseOver()!
+    expect(hit.getType()).toBe(HitResultType.BLOCK)
+    const blockHit = hit as unknown as {
+      getBlockPos(): { x: number, y: number, z: number }
+      getDirection(): { name: string }
+      getLocation(): Vec3
+    }
+    expect(blockHit.getBlockPos().x).toBe(5)
+    expect(blockHit.getBlockPos().y).toBe(64)
+    expect(blockHit.getBlockPos().z).toBe(5)
+    expect(blockHit.getDirection().name).toBe('up')
+    expect(blockHit.getLocation().y).toBeCloseTo(64.125, 9)
+    // Collision semantics stay empty for the crop cell.
+    const colliderHit = ctx.world().clip(
+      new Vec3(5.5, 66.62, 5.5),
+      new Vec3(5.5, 63, 5.5),
+      { block: 'collider', fluid: 'none' }
+    )
+    expect(colliderHit.getType()).toBe(HitResultType.MISS)
+  })
+
   it('classifies entities as mobs from minecraft-data category/type and defers when unknown', () => {
     const bot = makeBot()
     ;(bot as unknown as { entities: Record<string, unknown> }).entities = {

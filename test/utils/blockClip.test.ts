@@ -176,6 +176,73 @@ describe('BlockClip', () => {
     expectBlockHit(upperHit, [0, 0, 0], Direction.WEST, [0, 0.75, 0.25])
   })
 
+
+  it('hits wheat outline shapes at every age from above and from the side while collider queries miss', () => {
+    const wheat7 = BlockState.fromName('wheat', { age: 7 })
+    const wheatWorld = worldWith([[0, 0, 0, wheat7]])
+    // Outline ray from above hits the top face at y = 1.
+    const topHit = clip(wheatWorld, new Vec3(0.5, 2, 0.5), new Vec3(0.5, -0.5, 0.5), NONE)
+    expectBlockHit(topHit, [0, 0, 0], Direction.UP, [0.5, 1, 0.5])
+    // Outline ray from the side hits the west face at y = 0.5.
+    const sideHit = clip(wheatWorld, new Vec3(-2, 0.5, 0.5), new Vec3(2, 0.5, 0.5), NONE)
+    expectBlockHit(sideHit, [0, 0, 0], Direction.WEST, [0, 0.5, 0.5])
+    // The same rays with collider semantics miss because crops have no collision shape.
+    const COLLIDER: ClipOptions = { block: 'collider', fluid: 'none' }
+    expectMiss(clip(wheatWorld, new Vec3(0.5, 2, 0.5), new Vec3(0.5, -0.5, 0.5), COLLIDER))
+    expectMiss(clip(wheatWorld, new Vec3(-2, 0.5, 0.5), new Vec3(2, 0.5, 0.5), COLLIDER))
+
+    // Age 0 is only 2/16 high: rays above it miss even in outline mode, rays through it hit.
+    const wheat0 = BlockState.fromName('wheat', { age: 0 })
+    const youngWorld = worldWith([[0, 0, 0, wheat0]])
+    expectBlockHit(
+      clip(youngWorld, new Vec3(-2, 0.06, 0.5), new Vec3(2, 0.06, 0.5), NONE),
+      [0, 0, 0], Direction.WEST, [0, 0.06, 0.5]
+    )
+    expectBlockHit(
+      clip(youngWorld, new Vec3(0.5, 2, 0.5), new Vec3(0.5, -0.5, 0.5), NONE),
+      [0, 0, 0], Direction.UP, [0.5, 0.125, 0.5]
+    )
+    expectMiss(clip(youngWorld, new Vec3(-2, 0.2, 0.5), new Vec3(2, 0.2, 0.5), NONE))
+    expectMiss(clip(youngWorld, new Vec3(-2, 0.06, 0.5), new Vec3(2, 0.06, 0.5), COLLIDER))
+  })
+
+  it('hits flower, torch, sign and redstone dust outline shapes that have no collision shape', () => {
+    const cases: Array<[BlockState, Vec3, Vec3, Direction, [number, number, number]]> = [
+      // poppy box [0.0625,0,0.0625]..[0.4375,0.625,0.4375]
+      [BlockState.fromName('poppy'), new Vec3(-1, 0.3, 0.25), new Vec3(2, 0.3, 0.25), Direction.WEST, [0.0625, 0.3, 0.25]],
+      // torch box [0.375,0,0.375]..[0.625,0.625,0.625]
+      [BlockState.fromName('torch'), new Vec3(-1, 0.3, 0.5), new Vec3(2, 0.3, 0.5), Direction.WEST, [0.375, 0.3, 0.5]],
+      // oak_sign box [0.25,0,0.25]..[0.75,1,0.75]
+      [BlockState.fromName('oak_sign'), new Vec3(-1, 0.5, 0.5), new Vec3(2, 0.5, 0.5), Direction.WEST, [0.25, 0.5, 0.5]],
+      // redstone wire base box [0.1875,0,0.1875]..[0.8125,0.0625,0.8125]
+      [BlockState.fromName('redstone_wire'), new Vec3(-1, 0.03, 0.5), new Vec3(2, 0.03, 0.5), Direction.WEST, [0.1875, 0.03, 0.5]]
+    ]
+    for (const [state, start, end, direction, location] of cases) {
+      const world = worldWith([[0, 0, 0, state]])
+      expect(state.getShapes()).toEqual([])
+      expectBlockHit(clip(world, start, end, NONE), [0, 0, 0], direction, location)
+      expectMiss(clip(world, start, end, { block: 'collider', fluid: 'none' }))
+    }
+  })
+
+  it('uses outline shapes distinct from collision shapes for non-plant blocks (cactus)', () => {
+    // Cactus outline is 1 block tall; its collision shape is 15/16 tall.
+    const cactus = BlockState.fromName('cactus')
+    const world = worldWith([[0, 0, 0, cactus]])
+    const rayStart = new Vec3(-2, 0.97, 0.5)
+    const rayEnd = new Vec3(2, 0.97, 0.5)
+    expectBlockHit(
+      clip(world, rayStart, rayEnd, NONE),
+      [0, 0, 0], Direction.WEST, [0.0625, 0.97, 0.5]
+    )
+    expectMiss(clip(world, rayStart, rayEnd, { block: 'collider', fluid: 'none' }))
+    // Below 15/16 both shapes agree.
+    expectBlockHit(
+      clip(world, new Vec3(-2, 0.5, 0.5), new Vec3(2, 0.5, 0.5), { block: 'collider', fluid: 'none' }),
+      [0, 0, 0], Direction.WEST, [0.0625, 0.5, 0.5]
+    )
+  })
+
   it('ignores fluids when fluid is none', () => {
     const water = BlockState.fromName('water')
     const world = worldWith([[0, 0, 0, water]])

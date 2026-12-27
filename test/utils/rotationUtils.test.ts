@@ -395,7 +395,7 @@ describe('RotationUtils.reachable', () => {
     expect(Math.abs(sneaking!.getPitch() - normal!.getPitch())).toBeGreaterThan(0.1)
   })
 
-  it('accepts hitting the block below a BaseFireBlock target', () => {
+  it('hits a BaseFireBlock target through its vanilla 1/16 outline plate', () => {
     const fire = BlockState.fromName('fire')
     const world = new MapWorld(new Map([['0,0,0', fire], ['0,-1,0', STONE]]))
     const ctx = new FakeContext({ player: { x: 0.5, y: 0, z: 0.5 }, world })
@@ -404,7 +404,10 @@ describe('RotationUtils.reachable', () => {
     expect(rotation).not.toBeNull()
     const hit = RayTraceUtils.rayTraceTowards(ctx, rotation!, 4.5)
     expect(hit.getType()).toBe(HitResultType.BLOCK)
-    expect((hit as BlockHitResult).getBlockPos().equals(pos.below())).toBe(true)
+    // 1.21.4 BaseFireBlock#getShape returns the 1-block-wide, 1/16-high base plate when no
+    // side/up faces are set, so a downward ray hits the fire state itself above the floor.
+    expect((hit as BlockHitResult).getBlockPos().equals(pos)).toBe(true)
+    expect((hit as BlockHitResult).getDirection()).toBe(Direction.UP)
   })
 
   it('uses the reach distance overloads consistently', () => {

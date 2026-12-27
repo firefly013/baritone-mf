@@ -54,6 +54,53 @@ describe('BlockState', () => {
     expect(state.isDiggable()).toBe(true)
   })
 
+
+  it('exposes vanilla outline shapes separately from collision shapes for plants and crops', () => {
+    const wheatHeights = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]
+    for (let age = 0; age <= 7; age++) {
+      const state = BlockState.fromName('wheat', { age })
+      expect(state.getShapes()).toEqual([])
+      expect(state.getOutlineShapes()).toEqual([[0, 0, 0, 1, wheatHeights[age], 1]])
+    }
+
+    const cases: Array<[string, Record<string, string | number>, number[][]]> = [
+      ['carrots', { age: 0 }, [[0, 0, 0, 1, 0.125, 1]]],
+      ['carrots', { age: 7 }, [[0, 0, 0, 1, 0.5625, 1]]],
+      ['potatoes', { age: 0 }, [[0, 0, 0, 1, 0.125, 1]]],
+      ['potatoes', { age: 7 }, [[0, 0, 0, 1, 0.5625, 1]]],
+      ['beetroots', { age: 3 }, [[0, 0, 0, 1, 0.5, 1]]],
+      ['nether_wart', { age: 0 }, [[0, 0, 0, 1, 0.3125, 1]]],
+      ['nether_wart', { age: 3 }, [[0, 0, 0, 1, 0.875, 1]]],
+      ['sugar_cane', { age: 0 }, [[0.125, 0, 0.125, 0.875, 1, 0.875]]],
+      ['sugar_cane', { age: 15 }, [[0.125, 0, 0.125, 0.875, 1, 0.875]]],
+      ['poppy', {}, [[0.0625, 0, 0.0625, 0.4375, 0.625, 0.4375]]],
+      ['torch', {}, [[0.375, 0, 0.375, 0.625, 0.625, 0.625]]],
+      ['oak_sign', {}, [[0.25, 0, 0.25, 0.75, 1, 0.75]]],
+      ['redstone_wire', {}, [[0.1875, 0, 0.1875, 0.8125, 0.0625, 0.8125]]],
+      ['redstone_wire', { north: 'side', south: 'side' }, [[0.1875, 0, 0, 0.8125, 0.0625, 1]]]
+    ]
+    for (const [name, properties, outline] of cases) {
+      const state = BlockState.fromName(name, properties)
+      expect(state.getShapes()).toEqual([])
+      expect(state.getOutlineShapes()).toEqual(outline)
+    }
+  })
+
+  it('keeps full-block collision shapes unchanged as outline shapes and exposes differing partial shapes', () => {
+    const stone = BlockState.fromName('stone')
+    expect(stone.getShapes()).toEqual([[0, 0, 0, 1, 1, 1]])
+    expect(stone.getOutlineShapes()).toEqual([[0, 0, 0, 1, 1, 1]])
+
+    const slab = BlockState.fromName('oak_slab')
+    expect(slab.getShapes()).toEqual([[0, 0, 0, 1, 0.5, 1]])
+    expect(slab.getOutlineShapes()).toEqual([[0, 0, 0, 1, 0.5, 1]])
+
+    // Fence collision extends 1.5 blocks above the floor; its outline shape is one block high.
+    const fence = BlockState.fromName('oak_fence')
+    expect(fence.getShapes()).toEqual([[0.375, 0, 0.375, 0.625, 1.5, 0.625]])
+    expect(fence.getOutlineShapes()).toEqual([[0.375, 0, 0.375, 0.625, 1, 0.625]])
+  })
+
   it('uses the default state when properties are omitted', () => {
     const slab = BlockState.fromName('oak_slab')
     expect(slab.getValue('type')).toBe('bottom')

@@ -4,6 +4,7 @@ import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
 import { BetterBlockPos } from '../api/utils/BetterBlockPos'
 import { BlockPos } from '../api/utils/BlockPos'
+import { BlockState } from '../utils/BlockState'
 import { Rotation } from '../api/utils/Rotation'
 import { AABB } from '../api/utils/AABB'
 import { RayTraceUtils } from '../utils/RayTraceUtils'
@@ -25,6 +26,18 @@ import type { IAimProcessor } from '../api/behavior/look/IAimProcessor'
 const ENTITY_DEFAULT_WIDTH = 0.6
 const ENTITY_DEFAULT_HEIGHT = 1.8
 const ENTITY_DEFAULT_EYE_HEIGHT = 1.62
+// Vertical tolerance for matching an entity's feet to a collision-shape top. Vanilla sends
+// tracked entity positions as doubles (ClientboundEntityPositionSyncPacket), so this only
+// absorbs floating-point drift.
+const GROUND_SUPPORT_EPSILON = 1e-3
+const VELOCITY_EPSILON = 1e-7
+// Collision shapes can extend up to 1.5 blocks above their cell (fences/walls), so a supporting
+// top may belong to the cell below the one directly under the entity's feet.
+const MAX_COLLISION_HEIGHT_CELLS = 1
+
+interface BlockStateSource {
+  getBlockState(pos: { x: number, y: number, z: number }): BlockState
+}
 
 // minecraft-data 1.21.4 entity.type values found in the Mob categories (Hostile/Passive mobs).
 const MOB_ENTITY_TYPES = new Set(['mob', 'hostile', 'animal', 'passive', 'ambient', 'water_creature'])
@@ -45,10 +58,19 @@ const LIVING_ENTITY_TYPES = new Set([
 class MineflayerEntity implements EntityLike {
   private readonly entity: Record<string, any>
   private readonly metadataKeys: readonly string[] | undefined
+  private readonly world: BlockStateSource | null
+  private readonly localPlayer: boolean
 
-  constructor (entity: Record<string, any>, metadataKeys?: readonly string[]) {
+  constructor (
+    entity: Record<string, any>,
+    metadataKeys?: readonly string[],
+    world: BlockStateSource | null = null,
+    localPlayer: boolean = false
+  ) {
     this.entity = entity
     this.metadataKeys = metadataKeys
+    this.world = world
+    this.localPlayer = localPlayer
   }
 
   getId (): number {
@@ -183,8 +205,72 @@ class MineflayerEntity implements EntityLike {
     return typeof this.entity.health !== 'number' || this.entity.health > 0
   }
 
+  /**
+   * prismarine-entity initializes onGround to true and mineflayer only updates it from local
+   * physics for the bot's own entity, so tracked entities (dropped items, mobs, other players)
+   * must derive ground contact. Positive vertical velocity is airborne; otherwise a collision
+   * shape top at the entity's bounding-box bottom (with horizontal overlap) means grounded;
+   * negative velocity is falling; a loaded world with no support is airborne. Only when the
+   * world and velocity cannot decide does this fall back to the prismarine onGround flag.
+   */
   onGround (): boolean {
+    if (this.localPlayer) {
+      return this.entity.onGround === true
+    }
+    const velocityY = this.velocityY()
+    if (velocityY !== null && velocityY > VELOCITY_EPSILON) {
+      return false
+    }
+    if (this.world !== null && this.isSupportedByWorld(this.world)) {
+      return true
+    }
+    if (velocityY !== null && velocityY < -VELOCITY_EPSILON) {
+      return false
+    }
+    if (this.world !== null) {
+      return false
+    }
     return this.entity.onGround === true
+  }
+
+  private velocityY (): number | null {
+    const velocity = this.entity.velocity as { y?: unknown } | null | undefined
+    if (velocity === null || velocity === undefined || typeof velocity !== 'object') {
+      return null
+    }
+    return typeof velocity.y === 'number' && Number.isFinite(velocity.y) ? velocity.y : null
+  }
+
+  private isSupportedByWorld (world: BlockStateSource): boolean {
+    const box = this.getBoundingBox()
+    if (![box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ].every(Number.isFinite)) {
+      return false
+    }
+    const minX = Math.floor(box.minX)
+    const maxX = Math.floor(box.maxX - 1e-7)
+    const minZ = Math.floor(box.minZ)
+    const maxZ = Math.floor(box.maxZ - 1e-7)
+    const floorY = Math.floor(box.minY - GROUND_SUPPORT_EPSILON)
+    for (let dy = 0; dy <= MAX_COLLISION_HEIGHT_CELLS; dy++) {
+      const y = floorY - dy
+      for (let x = minX; x <= maxX; x++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          const state = world.getBlockState({ x, y, z })
+          for (const shape of state.getShapes()) {
+            const shapeTop = y + shape[4]!
+            if (Math.abs(shapeTop - box.minY) > GROUND_SUPPORT_EPSILON) {
+              continue
+            }
+            const overlapX = Math.min(box.maxX, x + shape[3]!) - Math.max(box.minX, x + shape[0]!)
+            const overlapZ = Math.min(box.maxZ, z + shape[5]!) - Math.max(box.minZ, z + shape[2]!)
+            if (overlapX > GROUND_SUPPORT_EPSILON && overlapZ > GROUND_SUPPORT_EPSILON) {
+              return true
+            }
+          }
+        }
+      }
+    }
+    return false
   }
 
   distanceToSqr (other: EntityLike | PlayerLike): number {
@@ -297,13 +383,14 @@ export class MineflayerPlayerContext extends IPlayerContext {
     const registry = (this.bot as unknown as {
       registry?: { entitiesByName?: Record<string, { metadataKeys?: string[] }> }
     }).registry
+    const localEntity = (this.bot as unknown as { entity?: unknown }).entity
     const result: EntityLike[] = []
     for (const entity of Object.values(entities)) {
       if (entity.position !== undefined) {
         const metadataKeys = typeof entity.name === 'string'
           ? registry?.entitiesByName?.[entity.name]?.metadataKeys
           : undefined
-        result.push(new MineflayerEntity(entity, metadataKeys))
+        result.push(new MineflayerEntity(entity, metadataKeys, this.worldImpl, entity === localEntity))
       }
     }
     return result
