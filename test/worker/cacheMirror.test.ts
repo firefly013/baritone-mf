@@ -81,4 +81,29 @@ describe('worker cache mirror', () => {
       new BlockPos(22, 64, 0)
     ])
   })
+
+  it('drops chunks and regions on eviction and reports chunk/region counts', () => {
+    const mirror = new MirrorCachedWorld(dim)
+    const make = (chunkX: number, chunkZ: number): ChunkSnapshot => {
+      const snapshot: ChunkSnapshot = { chunkX, chunkZ, minY: -64, height: 384, states: new Uint16Array(256 * 384) }
+      setBlock(snapshot, 5, 64, 5, 'chest')
+      return snapshot
+    }
+    mirror.putChunk(chunkToCacheMessage(ChunkPacker.packChunk(make(0, 0), dim)))
+    mirror.putChunk(chunkToCacheMessage(ChunkPacker.packChunk(make(1, 0), dim)))
+    mirror.putChunk(chunkToCacheMessage(ChunkPacker.packChunk(make(32, 0), dim)))
+    expect(mirror.chunkCount).toBe(3)
+    expect(mirror.regionCount).toBe(2)
+
+    mirror.evictChunk(0, 0)
+    expect(mirror.chunkCount).toBe(2)
+    expect(mirror.getRegion(0, 0)!.isCached(16 + 5, 5)).toBe(true)
+    mirror.evictRegion(0, 0)
+    expect(mirror.chunkCount).toBe(1)
+    expect(mirror.regionCount).toBe(1)
+    expect(mirror.getLocationsOf('chest', 64, 0, 0, 2)).toEqual([new BlockPos(32 * 16 + 5, 64, 5)])
+    mirror.evictChunk(32, 0)
+    expect(mirror.chunkCount).toBe(0)
+    expect(mirror.regionCount).toBe(0)
+  })
 })

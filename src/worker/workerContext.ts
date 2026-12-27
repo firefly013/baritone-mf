@@ -6,6 +6,7 @@
 import { Vec3 } from 'vec3'
 import { Settings } from '../api/Settings'
 import { CalculationContext } from '../pathing/movement/CalculationContext'
+import { FasterWorldScanner } from '../cache/FasterWorldScanner'
 import { WorkerBuilderCalculationContext } from './builderCalculationContext'
 import { COST_INF } from '../api/pathing/movement/ActionCosts'
 import { BlockPos } from '../api/utils/BlockPos'
@@ -307,7 +308,7 @@ class WorkerAvoidanceEntity {
   }
 }
 
-class WorkerPlayerContext extends IPlayerContext {
+export class WorkerPlayerContext extends IPlayerContext {
   private readonly settingsImpl: Settings
   private readonly playerImpl: WorkerPlayer
   private readonly worldImpl: WorkerWorld
@@ -398,6 +399,10 @@ export function createCalculationContext (
   const baritone = {
     settings: () => state.settings,
     getPlayerContext: () => playerContext,
+    // Worker scans use the same upstream default scanner as Baritone.getWorldScanner(); custom
+    // main-thread getWorldScanner host overrides cannot cross the worker boundary and apply only
+    // to the main-thread fallback scan.
+    getWorldScanner: () => FasterWorldScanner.INSTANCE,
     logDirect: () => {},
     logNotification: () => {},
     logDebug: () => {}

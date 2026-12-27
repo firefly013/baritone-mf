@@ -6,6 +6,8 @@
 // a separate thread from the A* path worker (see PathWorkerClient), so a long synchronous
 // search can never delay or block a scan.
 
+import { CachedRegion } from '../cache/CachedRegion'
+import { CachedChunk } from '../cache/CachedChunk'
 import { BlockPos } from '../api/utils/BlockPos'
 import { blockByName } from '../utils/Blocks'
 import { MineProcess, type MineScanFilter } from '../process/MineProcess'
@@ -21,7 +23,7 @@ import type {
   ScanRequestMessage,
   ScanResultMessage
 } from './protocol'
-import type { PathWorkerState } from './workerContext'
+import type { PathWorkerState, WorkerPlayerContext } from './workerContext'
 
 interface FilterBlockLike {
   getBlock(): BlockDef
@@ -74,12 +76,61 @@ function scanWorldData (state: PathWorkerState, dimension: DimensionInfo): IWorl
   }
 }
 
+/**
+ * Loads tracked-block regions that are not yet in the mirror from the cache directory on this
+ * worker thread (matching CachedWorld.getOrCreateRegion's radius-2 preload around the player).
+ * Loaded regions are ephemeral for this scan so a moving player cannot grow scan-worker memory.
+ */
+function loadTrackedRegionsFromDisk (
+  message: ScanRequestMessage,
+  state: PathWorkerState,
+  playerContext: WorkerPlayerContext
+): Array<[number, number]> {
+  const directory = message.cacheDirectory
+  if (directory === undefined) {
+    return []
+  }
+  const tracked = message.filter.some(entry => CachedChunk.BLOCKS_TO_KEEP_TRACK_OF.has(blockByName(entry.block)))
+  if (!tracked) {
+    return []
+  }
+  const feet = playerContext.playerFeet()
+  const centerRegionX = feet.x >> 9
+  const centerRegionZ = feet.z >> 9
+  const loaded: Array<[number, number]> = []
+  for (let searchRadius = 0; searchRadius <= 2; searchRadius++) {
+    for (let xoff = -searchRadius; xoff <= searchRadius; xoff++) {
+      for (let zoff = -searchRadius; zoff <= searchRadius; zoff++) {
+        if (xoff * xoff + zoff * zoff !== searchRadius) {
+          continue
+        }
+        const regionX = centerRegionX + xoff
+        const regionZ = centerRegionZ + zoff
+        if (state.cachedWorld.getRegion(regionX, regionZ) !== null) {
+          continue
+        }
+        const region = new CachedRegion(regionX, regionZ, message.dimension, state.settings)
+        region.load(directory)
+        const chunks = region.allChunks()
+        if (chunks.length === 0) {
+          continue
+        }
+        for (const chunk of chunks) {
+          state.cachedWorld.putCachedChunk(chunk)
+        }
+        loaded.push([regionX, regionZ])
+      }
+    }
+  }
+  return loaded
+}
+
 export function handleScanRequest (
   message: ScanRequestMessage,
   state: PathWorkerState
 ): ScanResultMessage | ScanErrorMessage {
   try {
-    const { context } = createCalculationContext({
+    const { context, playerContext } = createCalculationContext({
       context: message.context,
       dimension: message.dimension,
       worldData: scanWorldData(state, message.dimension)
@@ -92,14 +143,22 @@ export function handleScanRequest (
     const alreadyKnown = message.alreadyKnown.map(toBlockPos)
     const blacklist = message.blacklist.map(toBlockPos)
     const dropped = message.dropped.map(toBlockPos)
-    const locations = MineProcess.searchWorld(
-      context,
-      filter,
-      message.max,
-      alreadyKnown,
-      blacklist,
-      dropped
-    )
+    const ephemeralRegions = loadTrackedRegionsFromDisk(message, state, playerContext)
+    let locations: BlockPos[]
+    try {
+      locations = MineProcess.searchWorld(
+        context,
+        filter,
+        message.max,
+        alreadyKnown,
+        blacklist,
+        dropped
+      )
+    } finally {
+      for (const [regionX, regionZ] of ephemeralRegions) {
+        state.cachedWorld.evictRegion(regionX, regionZ)
+      }
+    }
     return {
       type: 'scanResult',
       id: message.id,

@@ -2,8 +2,6 @@
 
 import { buildCalculationContextSnapshot } from './contextSnapshot'
 import { serializeScanFilter } from './scanFilter'
-import { CachedChunk } from '../cache/CachedChunk'
-import { BlockUtils } from '../api/utils/BlockUtils'
 import { VANILLA_DEFAULT_WORLD_BORDER } from '../utils/BlockStateInterface'
 import type { IBaritone } from '../api/IBaritone'
 import type { CalculationContext } from '../pathing/movement/CalculationContext'
@@ -40,30 +38,6 @@ export function resolveScanWorker (baritone: IBaritone): ScanWorkerLike | null {
   return worker as ScanWorkerLike
 }
 
-/**
- * Mirrors the cached-world lookup side effect of MineProcess.searchWorld on the main thread:
- * tracked-block regions within the upstream 2-region radius are loaded from disk (and their
- * chunks are pushed to the worker mirror through CachedWorld's chunk listener) before the scan
- * request is sent, so the scan worker sees the same cached locations even for disk-only regions.
- */
-export function preloadCachedWorldForScan (baritone: IBaritone, filter: BlockOptionalMetaLookup): void {
-  const settings = baritone.settings()
-  const feet = baritone.getPlayerContext().playerFeet()
-  const cachedWorld = baritone.getPlayerContext().worldData().getCachedWorld()
-  for (const bom of filter.blocks()) {
-    const block = bom.getBlock()
-    if (CachedChunk.BLOCKS_TO_KEEP_TRACK_OF.has(block)) {
-      cachedWorld.getLocationsOf(
-        BlockUtils.blockToString(block),
-        settings.maxCachedWorldScanCount.value,
-        feet.x,
-        feet.z,
-        2
-      )
-    }
-  }
-}
-
 export interface BuildWorldScanRequestParams {
   filter: BlockOptionalMetaLookup
   max: number
@@ -81,6 +55,12 @@ export function buildWorldScanRequest (
 ): PathScanRequest {
   const filter: ScanFilterEntry[] = serializeScanFilter(params.filter)
   const snapshot = buildCalculationContextSnapshot(baritone, scanWorldBorderSnapshot(baritone), context)
+  const cachedWorld = baritone.getPlayerContext().worldData().getCachedWorld() as unknown as {
+    getDirectory?: () => string
+  }
+  const cacheDirectory = typeof cachedWorld.getDirectory === 'function'
+    ? cachedWorld.getDirectory()
+    : undefined
   return {
     filter,
     max: params.max,
@@ -88,6 +68,7 @@ export function buildWorldScanRequest (
     blacklist: params.blacklist.map(toPosition),
     dropped: params.dropped.map(toPosition),
     context: snapshot,
+    ...(cacheDirectory === undefined ? {} : { cacheDirectory }),
     ...(params.breakCostMultiplier === undefined
       ? {}
       : { breakCostMultiplier: params.breakCostMultiplier })

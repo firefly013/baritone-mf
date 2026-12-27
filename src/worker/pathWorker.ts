@@ -230,6 +230,12 @@ function handleWorkerMessage (
     case 'cacheChunk':
       state.cachedWorld.putChunk(message)
       return null
+    case 'cacheChunkEvict':
+      state.cachedWorld.evictChunk(message.chunkX, message.chunkZ)
+      return null
+    case 'cacheRegionEvict':
+      state.cachedWorld.evictRegion(message.regionX, message.regionZ)
+      return null
     case 'search':
       return handleSearchRequest(message, state)
     case 'scan':

@@ -550,29 +550,44 @@ describe('GetToBlockProcess', () => {
     expect(cmd.goal!.isInGoal(6, 5, 5)).toBe(false)
   })
 
-  it('logs worker scan errors and retries rescans for the active target', async () => {
+  it('falls back to a main-thread scan on worker failure, logs once, and recovers when the worker returns', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const world = new LoadedChunkWorld().loadChunk(0, 0).set(5, 5, 5, STONE)
       const worker = new FakeAsyncScanWorker()
-      const { process } = setup({ world, scanWorker: worker })
+      const { process, logs } = setup({ world, scanWorker: worker })
       process.getToBlock(new BlockOptionalMeta('stone'))
       worker.reject(0, new Error('get scan boom'))
       await new Promise(resolve => setImmediate(resolve))
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('GetToBlockProcess rescan failed: Error: get scan boom'))
-      const waiting = process.onTick(false, true)!
-      expect(waiting.commandType).toBe(PathingCommandType.REQUEST_PAUSE)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(errorSpy).not.toHaveBeenCalled()
+      expect(logs.debug.filter(m => m.includes('worker scan failed'))).toHaveLength(1)
+      expect(process.isActive()).toBe(true)
+      expect(process.displayName0()).toContain('1 known locations')
+      const cmd = process.onTick(false, true)!
+      expect(cmd.commandType).toBe(PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+      expect(cmd.goal!.isInGoal(6, 5, 5)).toBe(true)
+
+      // Worker recovers: successful result resets the failure state.
+      process.getToBlock(new BlockOptionalMeta('stone'))
       expect(worker.requests).toHaveLength(2)
-      expect(worker.requests[1]!.alreadyKnown).toEqual([])
       worker.resolve(1, { locations: [new BlockPos(5, 5, 5)], dropped: [] })
       await new Promise(resolve => setImmediate(resolve))
       expect(process.displayName0()).toContain('1 known locations')
+
+      // A later failure logs once for the new failure state.
+      process.getToBlock(new BlockOptionalMeta('stone'))
+      worker.reject(2, new Error('later failure'))
+      await new Promise(resolve => setImmediate(resolve))
+      await new Promise(resolve => setImmediate(resolve))
+      expect(process.displayName0()).toContain('1 known locations')
+      expect(logs.debug.filter(m => m.includes('worker scan failed'))).toHaveLength(2)
     } finally {
       errorSpy.mockRestore()
     }
   })
-})
 
+})
 
 class FakeAsyncScanWorker {
   readonly requests: PathScanRequest[] = []

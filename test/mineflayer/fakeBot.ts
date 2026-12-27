@@ -142,6 +142,8 @@ export class FakePathWorker {
   readonly unloaded: Array<[number, number]> = []
   readonly blockUpdates: Array<[number, number, number, number]> = []
   readonly cacheChunks: CacheChunkMessage[] = []
+  readonly cacheChunkEvictions: Array<[number, number]> = []
+  readonly cacheRegionEvictions: Array<[number, number]> = []
   cancelCount = 0
   terminated = 0
   private readonly pending: Array<{ resolve: (o: SearchOutcome) => void; reject: (e: Error) => void }> = []
@@ -180,6 +182,14 @@ export class FakePathWorker {
 
   cacheChunk (message: CacheChunkMessage): void {
     this.cacheChunks.push(message)
+  }
+
+  cacheChunkEvict (chunkX: number, chunkZ: number): void {
+    this.cacheChunkEvictions.push([chunkX, chunkZ])
+  }
+
+  cacheRegionEvict (regionX: number, regionZ: number): void {
+    this.cacheRegionEvictions.push([regionX, regionZ])
   }
 
   async terminate (): Promise<void> {

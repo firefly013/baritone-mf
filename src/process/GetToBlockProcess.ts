@@ -29,7 +29,7 @@ import { GoalRunAwayNoGoal } from '../api/pathing/goals/GoalRunAwayNoGoal'
 import { GoalTwoBlocks } from '../api/pathing/goals/GoalTwoBlocks'
 import { Input } from '../api/utils/input/Input'
 import { MineProcess } from './MineProcess'
-import { buildWorldScanRequest, preloadCachedWorldForScan, resolveScanWorker, type ScanWorkerLike } from '../worker/scanRequest'
+import { buildWorldScanRequest, resolveScanWorker, type ScanWorkerLike } from '../worker/scanRequest'
 import type { PathScanOutcome, PathScanRequest } from '../worker/pathWorkerClient'
 import type { BlockPos } from '../api/utils/BlockPos'
 import type { BlockDef, BlockState } from '../utils/BlockState'
@@ -53,6 +53,7 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
   /** Cancels results from scans for a superseded/cancelled getToBlock target. */
   private scanToken = 0
   private scanInFlight = false
+  private scanFailureLogged = false
   private pendingRescan: { token: number; known: BlockPos[]; context: CalculationContext } | null = null
 
   constructor (baritone: IBaritone) {
@@ -240,11 +241,11 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
     if (this.gettingTo !== target || pending.token !== this.scanToken) {
       return
     }
-    let request: PathScanRequest
+    const filter = new BlockOptionalMetaLookup(target)
+    this.scanInFlight = true
+    let scanPromise: Promise<PathScanOutcome>
     try {
-      const filter = new BlockOptionalMetaLookup(target)
-      preloadCachedWorldForScan(this.baritone, filter)
-      request = buildWorldScanRequest(this.baritone, pending.context, {
+      const request: PathScanRequest = buildWorldScanRequest(this.baritone, pending.context, {
         filter,
         max: 64,
         alreadyKnown: pending.known,
@@ -252,29 +253,46 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
         dropped: [],
         breakCostMultiplier: 1
       })
-    } catch (error) {
-      console.error('GetToBlockProcess rescan failed: ' + String(error))
-      this.continuePendingScan()
-      return
-    }
-    this.scanInFlight = true
-    let scanPromise: Promise<PathScanOutcome>
-    try {
       scanPromise = worker.scan(request)
     } catch (error) {
-      console.error('GetToBlockProcess rescan failed: ' + String(error))
-      this.scanInFlight = false
-      this.continuePendingScan()
-      return
+      scanPromise = Promise.reject(error instanceof Error ? error : new Error(String(error)))
     }
     void scanPromise.then(outcome => {
       if (this.gettingTo !== target || pending.token !== this.scanToken) {
         return // we're getting to something else now (or nothing), this answer is for the old one
       }
+      this.scanFailureLogged = false
       const currentBlacklist = this.blacklist ?? []
       this.knownLocations = outcome.locations.filter(pos => !currentBlacklist.some(b => b.equals(pos)))
-    }).catch(error => {
-      console.error('GetToBlockProcess rescan failed: ' + String(error))
+    }).catch(async error => {
+      if (this.gettingTo !== target || pending.token !== this.scanToken) {
+        return
+      }
+      if (!this.scanFailureLogged) {
+        this.scanFailureLogged = true
+        this.logDebug('GetToBlockProcess worker scan failed, falling back to main-thread scan: ' + String(error))
+      }
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (this.gettingTo !== target || pending.token !== this.scanToken) {
+        return
+      }
+      try {
+        const positions = MineProcess.searchWorld(
+          pending.context,
+          filter,
+          64,
+          pending.known,
+          blacklistSnapshot,
+          []
+        )
+        if (this.gettingTo !== target || pending.token !== this.scanToken) {
+          return
+        }
+        const currentBlacklist = this.blacklist ?? []
+        this.knownLocations = positions.filter(pos => !currentBlacklist.some(b => b.equals(pos)))
+      } catch (fallbackError) {
+        console.error('GetToBlockProcess main-thread scan fallback failed: ' + String(fallbackError))
+      }
     }).finally(() => {
       this.scanInFlight = false
       this.continuePendingScan()

@@ -7,8 +7,8 @@
 // a ChunkSnapshot. captureLoadedChunk() uses WorldLike#getChunk when the adapter can capture
 // directly (MineflayerWorldView does), otherwise builds the snapshot from hasChunk/getState over
 // the world's vertical range. A chunk is skipped when every state in its snapshot is air, matching
-// LevelChunk#isEmpty(); WorldScanner additionally skips all-air sections via
-// isChunkSectionSnapshotEmpty() (LevelChunkSection#hasOnlyAir).
+// LevelChunk#isEmpty(); WorldScanner additionally skips all-air sections in its fused scan pass
+// (LevelChunkSection#hasOnlyAir).
 
 import { BlockState } from '../utils/BlockState'
 import type { BlockDef } from '../utils/BlockState'
@@ -35,22 +35,6 @@ export function isAirStateId (stateId: number): boolean {
 export function isChunkSnapshotEmpty (snapshot: ChunkSnapshot): boolean {
   const states = snapshot.states
   for (let i = 0; i < states.length; i++) {
-    if (!AIR_STATE_IDS.has(states[i]!)) {
-      return false
-    }
-  }
-  return true
-}
-
-/** LevelChunkSection#hasOnlyAir for a 16x16x16 slice of a chunk snapshot. */
-export function isChunkSectionSnapshotEmpty (snapshot: ChunkSnapshot, sectionIndex: number): boolean {
-  const states = snapshot.states
-  const base = sectionIndex * 16 * 16 * 16
-  const end = Math.min(base + 16 * 16 * 16, states.length)
-  if (base >= end) {
-    return true
-  }
-  for (let i = base; i < end; i++) {
     if (!AIR_STATE_IDS.has(states[i]!)) {
       return false
     }

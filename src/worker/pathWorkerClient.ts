@@ -24,6 +24,7 @@ import type {
   BlockCoord,
   CalculationContextSnapshot,
   CacheChunkMessage,
+  MainToWorkerMessage,
   PathStepDescriptor,
   PathWorkerInitData,
   ScanFilterEntry,
@@ -77,6 +78,8 @@ export interface PathScanRequest {
   blacklist: readonly ScanPositionLike[]
   dropped: readonly ScanPositionLike[]
   context: CalculationContextSnapshot
+  /** Cache directory used by the scan worker to load uncached regions off-thread. */
+  cacheDirectory?: string
   /** Constant breakCostMultiplierAt override (GetToBlockCalculationContext = 1). */
   breakCostMultiplier?: number
 }
@@ -131,6 +134,16 @@ function toCoord (pos: ScanPositionLike): BlockCoord {
   return [pos.x, pos.y, pos.z]
 }
 
+// Replay scheduling batches (not behavior limits): keeps each main-thread turn small while the
+// scan worker's mirror catches up.
+const SCAN_REPLAY_CHUNK_BATCH = 8
+const SCAN_REPLAY_CACHE_BATCH = 64
+
+interface ScanWaiter {
+  resolve: (worker: PathWorkerLike) => void
+  reject: (error: Error) => void
+}
+
 export class PathWorkerClient {
   private readonly minY: number
   private readonly height: number
@@ -140,6 +153,12 @@ export class PathWorkerClient {
   private readonly createScanWorker: (data: PathWorkerInitData) => PathWorkerLike
   private worker: PathWorkerLike | null = null
   private scanWorker: PathWorkerLike | null = null
+  private scanReady = false
+  private scanStarting: Promise<PathWorkerLike> | null = null
+  private readonly scanWaiters: ScanWaiter[] = []
+  /** Live scan-worker messages queued while its initial mirror replay is streaming. */
+  private scanMessageQueue: MainToWorkerMessage[] = []
+  private terminated = false
   private nextId = 1
   private nextScanId = 1
   private active: ActiveSearch | null = null
@@ -245,44 +264,148 @@ export class PathWorkerClient {
     this.pendingScans.clear()
   }
 
-  private ensureScanWorker (): PathWorkerLike {
-    if (this.scanWorker !== null) {
-      return this.scanWorker
+  private ensureScanWorker (): Promise<PathWorkerLike> {
+    if (this.terminated) {
+      return Promise.reject(new Error('path worker client terminated'))
     }
-    const worker = this.createScanWorker(this.initData())
+    if (this.scanWorker !== null && this.scanReady) {
+      return Promise.resolve(this.scanWorker)
+    }
+    if (this.scanStarting !== null) {
+      return this.scanStarting
+    }
+    this.scanStarting = new Promise<PathWorkerLike>((resolve, reject) => {
+      this.scanWaiters.push({ resolve, reject })
+      // Create and feed the scan worker off the caller's stack so scan() returns immediately
+      // and the main tick thread is never blocked by replaying the world mirror.
+      setImmediate(() => {
+        this.beginScanWorker()
+      })
+    })
+    return this.scanStarting
+  }
+
+  private beginScanWorker (): void {
+    if (this.terminated) {
+      this.failScanWaiters(new Error('path worker client terminated'))
+      return
+    }
+    let worker: PathWorkerLike
+    try {
+      worker = this.createScanWorker(this.initData())
+    } catch (error) {
+      this.failScanWaiters(error instanceof Error ? error : new Error(String(error)))
+      return
+    }
+    this.scanWorker = worker
+    this.scanReady = false
+    this.scanMessageQueue = []
     worker.on('message', (raw: unknown) => {
       this.handleScanMessage(raw as WorkerToMainMessage)
     })
     worker.on('error', (error: Error) => {
-      if (this.scanWorker === worker) {
-        this.scanWorker = null
-        this.failPendingScans(error)
-      }
+      this.onScanWorkerFailure(worker, error)
     })
     worker.on('exit', (code: number) => {
       if (this.scanWorker === worker) {
-        this.scanWorker = null
-        if (this.pendingScans.size > 0) {
-          this.failPendingScans(new Error(`scan worker exited with code ${code}`))
-        }
+        const error = new Error(`scan worker exited with code ${code}`)
+        this.onScanWorkerFailure(worker, error)
       }
     })
-    this.scanWorker = worker
-    // Replay the current world mirror so a lazily created scan worker matches the path worker.
-    for (const chunk of this.replayChunks.values()) {
-      worker.postMessage({
-        type: 'chunkLoad',
-        chunkX: chunk.chunkX,
-        chunkZ: chunk.chunkZ,
-        minY: chunk.minY,
-        height: chunk.height,
-        states: chunk.states
-      })
+    this.streamReplayToScanWorker(worker)
+  }
+
+  private onScanWorkerFailure (worker: PathWorkerLike, error: Error): void {
+    if (this.scanWorker !== worker) {
+      return
     }
-    for (const cacheChunk of this.replayCacheChunks.values()) {
-      worker.postMessage(cacheChunk)
+    this.scanWorker = null
+    this.scanReady = false
+    this.scanMessageQueue = []
+    this.failPendingScans(error)
+    this.failScanWaiters(error)
+  }
+
+  private settleScanWaiters (worker: PathWorkerLike): void {
+    const waiters = this.scanWaiters.splice(0)
+    this.scanStarting = null
+    for (const waiter of waiters) {
+      waiter.resolve(worker)
     }
-    return worker
+  }
+
+  private failScanWaiters (error: Error): void {
+    const waiters = this.scanWaiters.splice(0)
+    this.scanStarting = null
+    for (const waiter of waiters) {
+      waiter.reject(error)
+    }
+  }
+
+  private streamReplayToScanWorker (worker: PathWorkerLike): void {
+    const chunkKeys = [...this.replayChunks.keys()]
+    const cacheKeys = [...this.replayCacheChunks.keys()]
+    let chunkIndex = 0
+    let cacheIndex = 0
+    const step = (): void => {
+      if (this.scanWorker !== worker) {
+        return
+      }
+      if (chunkIndex < chunkKeys.length) {
+        const end = Math.min(chunkIndex + SCAN_REPLAY_CHUNK_BATCH, chunkKeys.length)
+        while (chunkIndex < end) {
+          const key = chunkKeys[chunkIndex++]!
+          const chunk = this.replayChunks.get(key)
+          if (chunk !== undefined) {
+            worker.postMessage({
+              type: 'chunkLoad',
+              chunkX: chunk.chunkX,
+              chunkZ: chunk.chunkZ,
+              minY: chunk.minY,
+              height: chunk.height,
+              states: chunk.states
+            })
+          }
+        }
+        setImmediate(step)
+        return
+      }
+      if (cacheIndex < cacheKeys.length) {
+        const end = Math.min(cacheIndex + SCAN_REPLAY_CACHE_BATCH, cacheKeys.length)
+        while (cacheIndex < end) {
+          const key = cacheKeys[cacheIndex++]!
+          const cacheChunk = this.replayCacheChunks.get(key)
+          if (cacheChunk !== undefined) {
+            worker.postMessage(cacheChunk)
+          }
+        }
+        setImmediate(step)
+        return
+      }
+      // Replay done: flush live updates that arrived while replaying, in their original order.
+      const queued = this.scanMessageQueue.splice(0)
+      for (const message of queued) {
+        worker.postMessage(message)
+      }
+      this.scanReady = true
+      this.settleScanWaiters(worker)
+    }
+    if (chunkKeys.length === 0 && cacheKeys.length === 0) {
+      step()
+    } else {
+      setImmediate(step)
+    }
+  }
+
+  private forwardToScanWorker (message: MainToWorkerMessage): void {
+    if (this.scanWorker === null) {
+      return
+    }
+    if (!this.scanReady) {
+      this.scanMessageQueue.push(message)
+      return
+    }
+    this.scanWorker.postMessage(message)
   }
 
   private failActive (error: Error): void {
@@ -313,14 +436,14 @@ export class PathWorkerClient {
       states: snapshot.states,
       copied: false
     })
-    this.scanWorker?.postMessage(message)
+    this.forwardToScanWorker(message)
   }
 
   chunkUnload (chunkX: number, chunkZ: number): void {
     const message = { type: 'chunkUnload' as const, chunkX, chunkZ }
     this.ensureWorker().postMessage(message)
     this.replayChunks.delete(`${chunkX},${chunkZ}`)
-    this.scanWorker?.postMessage(message)
+    this.forwardToScanWorker(message)
   }
 
   blockUpdate (x: number, y: number, z: number, stateId: number): void {
@@ -337,24 +460,58 @@ export class PathWorkerClient {
         chunk.states[(ly * 256) + ((z & 15) * 16) + (x & 15)] = stateId
       }
     }
-    this.scanWorker?.postMessage(message)
+    this.forwardToScanWorker(message)
   }
 
   cacheChunk (message: CacheChunkMessage): void {
     this.ensureWorker().postMessage(message)
     this.replayCacheChunks.set(`${message.x},${message.z}`, message)
-    this.scanWorker?.postMessage(message)
+    this.forwardToScanWorker(message)
+  }
+
+  /** Propagates a main CachedWorld chunk expiry to both workers and drops it from replay state. */
+  cacheChunkEvict (chunkX: number, chunkZ: number): void {
+    const message = { type: 'cacheChunkEvict' as const, chunkX, chunkZ }
+    if (this.worker !== null) {
+      this.worker.postMessage(message)
+    }
+    this.replayCacheChunks.delete(`${chunkX},${chunkZ}`)
+    this.forwardToScanWorker(message)
+  }
+
+  /** Propagates a main CachedWorld region prune to both workers and drops it from replay state. */
+  cacheRegionEvict (regionX: number, regionZ: number): void {
+    const message = { type: 'cacheRegionEvict' as const, regionX, regionZ }
+    if (this.worker !== null) {
+      this.worker.postMessage(message)
+    }
+    for (const key of [...this.replayCacheChunks.keys()]) {
+      const [xStr, zStr] = key.split(',')
+      const x = Number(xStr)
+      const z = Number(zStr)
+      if ((x >> 5) === regionX && (z >> 5) === regionZ) {
+        this.replayCacheChunks.delete(key)
+      }
+    }
+    this.forwardToScanWorker(message)
   }
 
   /**
    * Run a world scan on the dedicated scan worker thread. Nothing is sent to the A* worker, so a
-   * long synchronous path search cannot block or delay the scan.
+   * long synchronous path search cannot block or delay the scan. The scan worker is created and
+   * fed asynchronously in batches; the returned promise waits for its mirror to catch up first.
    */
   async scan (request: PathScanRequest): Promise<PathScanOutcome> {
+    if (this.terminated) {
+      throw new Error('path worker client terminated')
+    }
+    const worker = await this.ensureScanWorker()
+    if (this.terminated || this.scanWorker !== worker) {
+      throw new Error('path worker client terminated')
+    }
     const filter: ScanFilterEntry[] = Array.isArray(request.filter)
       ? request.filter.map(entry => ({ block: entry.block, stateIds: [...entry.stateIds] }))
       : serializeScanFilter(request.filter as BlockOptionalMetaLookup)
-    const worker = this.ensureScanWorker()
     const id = this.nextScanId++
     const message: ScanRequestMessage = {
       type: 'scan',
@@ -366,6 +523,7 @@ export class PathWorkerClient {
       dropped: request.dropped.map(toCoord),
       context: request.context,
       dimension: this.dimension,
+      ...(request.cacheDirectory === undefined ? {} : { cacheDirectory: request.cacheDirectory }),
       ...(request.breakCostMultiplier === undefined
         ? {}
         : { breakCostMultiplier: request.breakCostMultiplier })
@@ -440,12 +598,17 @@ export class PathWorkerClient {
   }
 
   async terminate (): Promise<void> {
+    this.terminated = true
     const worker = this.worker
     const scanWorker = this.scanWorker
     this.worker = null
     this.scanWorker = null
-    this.failActive(new Error('path worker client terminated'))
-    this.failPendingScans(new Error('path worker client terminated'))
+    this.scanReady = false
+    this.scanMessageQueue = []
+    const error = new Error('path worker client terminated')
+    this.failActive(error)
+    this.failPendingScans(error)
+    this.failScanWaiters(error)
     this.replayChunks.clear()
     this.replayCacheChunks.clear()
     if (worker !== null) {

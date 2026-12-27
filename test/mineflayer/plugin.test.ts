@@ -7,6 +7,7 @@ import { baritone as defaultPlugin, createBaritonePlugin, getBaritone } from '..
 import { asBot, createFakeBot, FakePathWorker, type FakeBot } from './fakeBot'
 import { PathWorkerClient } from '../../src/worker/pathWorkerClient'
 import { CachedWorld, type CachedWorldPacker } from '../../src/cache/CachedWorld'
+import { BitSet, CachedChunk } from '../../src/cache/CachedChunk'
 import { PackerClient } from '../../src/worker/packerClient'
 import { ChunkPacker } from '../../src/cache/ChunkPacker'
 import { chunkToCacheMessage } from '../../src/worker/cacheSerialize'
@@ -339,6 +340,39 @@ describe('mineflayer plugin entry', () => {
     expect(getBaritone(asBot(bot3)).getWorldProvider().getCurrentWorld()!.directory).toBe(
       join(dir3, 'localhost:25565', 'minecraft', 'overworld_384')
     )
+  })
+
+  it('propagates cached-world prune and expiry evictions to the path worker', () => {
+    const dir = tempDir()
+    const bot = track(createFakeBot({ loadedChunks: [] }))
+    invokePlugin(createBaritonePlugin({ dataDir: dir, logger: () => {} }), bot)
+    const baritone = getBaritone(asBot(bot))
+    const worker = new FakePathWorker()
+    baritone.pathWorker = worker as unknown as typeof baritone.pathWorker
+    const cache = baritone.getWorldProvider().getCurrentWorld()!.cache as CachedWorld
+    const dimension = baritone.getWorldProvider().getCurrentWorld()!.dimension
+
+    // Far region (3,0) is pruned on save and must evict in the path worker mirror.
+    const farStates = new Uint16Array(256 * 384)
+    farStates[((64 - dimension.minY) * 256) + 0] = CHEST_ID
+    cache.queueForPacking({ chunkX: 100, chunkZ: 0, minY: dimension.minY, height: 384, states: farStates })
+    expect(worker.cacheChunks).toHaveLength(1)
+    cache.save()
+    expect(worker.cacheRegionEvictions).toEqual([[3, 0]])
+
+    // Expired chunks emit per-chunk evictions on save.
+    baritone.settings().cachedChunksExpirySeconds.value = 10
+    const nearStates = new Uint16Array(256 * 384)
+    nearStates[((64 - dimension.minY) * 256) + (6 * 16) + 5] = CHEST_ID
+    cache.queueForPacking({ chunkX: 0, chunkZ: 0, minY: dimension.minY, height: 384, states: nearStates })
+    const height = 384
+    const overview = new Array(256).fill(BlockState.fromName('air'))
+    cache.updateCachedChunk(new CachedChunk(
+      0, 0, height, new BitSet(CachedChunk.size(height)), overview, new Map(), Date.now() - 20_000
+    ))
+    cache.save()
+    expect(worker.cacheChunkEvictions).toEqual([[0, 0]])
+    expect(cache.getCachedChunk(0, 0)).toBeNull()
   })
 
   it('resets workers and cancels pathing when the dimension changes', () => {

@@ -12,7 +12,7 @@ import { InlineChunkPacker } from '../../src/worker/inlinePacker'
 import { ChunkPacker } from '../../src/cache/ChunkPacker'
 import { chunkToCacheMessage } from '../../src/worker/cacheSerialize'
 import type { CacheChunkMessage } from '../../src/worker/protocol'
-import type { CachedChunk } from '../../src/cache/CachedChunk'
+import { BitSet, CachedChunk } from '../../src/cache/CachedChunk'
 import { WorldProvider } from '../../src/cache/WorldProvider'
 import { WorldData } from '../../src/cache/WorldData'
 import { OVERWORLD, worldHeight } from '../../src/cache/DimensionInfo'
@@ -133,6 +133,8 @@ describe('CachedWorld', () => {
     const world = syncWorld(dir, settings)
     world.setPositionProvider(() => new BlockPos(0, 64, 0))
 
+    const events: unknown[] = []
+    world.setEvictionListener(event => events.push(event))
     const near = snapshotOf(0, 0)
     setBlock(near, 0, 64, 0, BlockState.fromName('chest'))
     const far = snapshotOf(100, 0) // block x 1600+, region (3, 0)
@@ -144,6 +146,7 @@ describe('CachedWorld', () => {
     world.save()
     expect(world.getRegion(0, 0)).not.toBeNull()
     expect(world.getRegion(3, 0)).toBeNull()
+    expect(events).toEqual([{ type: 'region', regionX: 3, regionZ: 0 }])
   })
 
   it('defers cached chunks and listener notifications until the asynchronous packer resolves', async () => {
@@ -260,6 +263,53 @@ describe('CachedWorld', () => {
     pending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(snapshot, OVERWORLD)))
     await world.whenIdle()
     expect(readdirSync(dir)).toEqual(['r.0.0.bcr'])
+  })
+
+  it('emits chunk eviction events when cachedChunksExpirySeconds drops chunks on save', () => {
+    const settings = new Settings()
+    settings.cachedChunksExpirySeconds.value = 10
+    const dir = tempDir()
+    const world = syncWorld(dir, settings)
+    const events: unknown[] = []
+    world.setEvictionListener(event => events.push(event))
+    const height = worldHeight(OVERWORLD)
+    const overview = new Array<BlockState>(256).fill(AIR)
+    const oldChunk = new CachedChunk(
+      0, 0, height, new BitSet(CachedChunk.size(height)), overview, new Map(), Date.now() - 20_000
+    )
+    const freshChunk = new CachedChunk(
+      1, 0, height, new BitSet(CachedChunk.size(height)), overview, new Map(), Date.now()
+    )
+    world.updateCachedChunk(oldChunk)
+    world.updateCachedChunk(freshChunk)
+    expect(world.getCachedChunk(0, 0)).toBe(oldChunk)
+
+    world.save()
+    expect(events).toEqual([{ type: 'chunk', chunkX: 0, chunkZ: 0 }])
+    expect(world.getCachedChunk(0, 0)).toBeNull()
+    expect(world.getCachedChunk(1, 0)).toBe(freshChunk)
+  })
+
+  it('close() saves and terminates an owned constructor packer but not an externally attached one', async () => {
+    const terminated: string[] = []
+    const ownedPacker: CachedWorldPacker = {
+      pack: snapshot => new InlineChunkPacker(OVERWORLD).pack(snapshot),
+      terminate: () => { terminated.push('owned') }
+    }
+    const owned = new CachedWorld(tempDir(), OVERWORLD, undefined, { packer: ownedPacker })
+    owned.queueForPacking(snapshotOf(0, 0))
+    await owned.close()
+    expect(terminated).toEqual(['owned'])
+
+    const external: CachedWorldPacker = {
+      pack: snapshot => new InlineChunkPacker(OVERWORLD).pack(snapshot),
+      terminate: () => { terminated.push('external') }
+    }
+    const externalWorld = new CachedWorld(tempDir(), OVERWORLD, undefined, { packer: new InlineChunkPacker(OVERWORLD) })
+    externalWorld.setPacker(external)
+    externalWorld.queueForPacking(snapshotOf(0, 0))
+    await externalWorld.close()
+    expect(terminated).toEqual(['owned'])
   })
 
   it('reloads all in-memory regions from disk', () => {
