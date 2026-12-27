@@ -143,20 +143,106 @@ class MineflayerInventory implements InventoryLike {
   }
 }
 
-interface AttributeInstance {
-  value: number
-  modifiers?: { uuid?: string; operation: number; amount: number }[]
+interface AttributeModifier {
+  uuid?: string
+  operation: number
+  amount: number
 }
 
-// Vanilla LivingEntity.SPEED_MODIFIER_SPRINTING / Player default MOVEMENT_SPEED.
+interface AttributeInstance {
+  value: number
+  modifiers?: AttributeModifier[]
+}
+
+// Vanilla LivingEntity.SPEED_MODIFIER_SPRINTING (legacy UUID still used by prismarine-physics;
+// 1.21.4 servers send the ResourceLocation id minecraft:sprinting) / Player default MOVEMENT_SPEED.
 const SPRINTING_UUID = '662a6b8d-da3e-4c1c-8813-96ea6097278d'
+const SPRINTING_MODIFIER_PATH = 'sprinting'
 const SPRINT_SPEED_MODIFIER = 0.3
 const DEFAULT_PLAYER_SPEED = 0.1
+
+// Vanilla 1.21.4 attribute defaults queried by the port (Player.createAttributes overrides
+// movement_speed to 0.1f; the rest are bwp/LivingEntity defaults, bwq.java).
+const ATTRIBUTE_DEFAULTS: Readonly<Record<string, number>> = {
+  armor: 0,
+  armor_toughness: 0,
+  attack_damage: 1.0,
+  attack_knockback: 0,
+  attack_speed: 4.0,
+  block_break_speed: 1.0,
+  block_interaction_range: 4.5,
+  burning_time: 1.0,
+  explosion_knockback_resistance: 0,
+  entity_interaction_range: 3.0,
+  fall_damage_multiplier: 1.0,
+  flying_speed: 0.4,
+  follow_range: 32.0,
+  gravity: 0.08,
+  jump_strength: 0.42,
+  knockback_resistance: 0,
+  luck: 0,
+  max_absorption: 0,
+  max_health: 20.0,
+  mining_efficiency: 0,
+  movement_efficiency: 0,
+  movement_speed: DEFAULT_PLAYER_SPEED,
+  oxygen_bonus: 0,
+  safe_fall_distance: 3.0,
+  scale: 1.0,
+  sneaking_speed: 0.3,
+  spawn_reinforcements: 0,
+  step_height: 0.6,
+  submerged_mining_speed: 0.2,
+  sweeping_damage_ratio: 0,
+  tempt_range: 10.0,
+  water_movement_efficiency: 0
+}
+
+// Vanilla MobEffect attribute templates (btt.java, applied locally on the client when the effect
+// is active; server-synced copies of the same modifier are filtered to avoid double counting).
+interface EffectAttributeModifier {
+  effect: string
+  attribute: string
+  modifierPath: string
+  operation: number
+  amountPerLevel: number
+}
+
+const EFFECT_ATTRIBUTE_MODIFIERS: readonly EffectAttributeModifier[] = [
+  { effect: 'Speed', attribute: 'movement_speed', modifierPath: 'effect.speed', operation: 2, amountPerLevel: 0.2 },
+  { effect: 'Slowness', attribute: 'movement_speed', modifierPath: 'effect.slowness', operation: 2, amountPerLevel: -0.15 },
+  { effect: 'Haste', attribute: 'attack_speed', modifierPath: 'effect.haste', operation: 2, amountPerLevel: 0.1 },
+  { effect: 'MiningFatigue', attribute: 'attack_speed', modifierPath: 'effect.mining_fatigue', operation: 2, amountPerLevel: -0.1 },
+  { effect: 'Strength', attribute: 'attack_damage', modifierPath: 'effect.strength', operation: 0, amountPerLevel: 3.0 },
+  { effect: 'JumpBoost', attribute: 'safe_fall_distance', modifierPath: 'effect.jump_boost', operation: 0, amountPerLevel: 1.0 },
+  { effect: 'Weakness', attribute: 'attack_damage', modifierPath: 'effect.weakness', operation: 0, amountPerLevel: -4.0 },
+  { effect: 'HealthBoost', attribute: 'max_health', modifierPath: 'effect.health_boost', operation: 0, amountPerLevel: 4.0 },
+  { effect: 'Absorption', attribute: 'max_absorption', modifierPath: 'effect.absorption', operation: 0, amountPerLevel: 4.0 },
+  { effect: 'Luck', attribute: 'luck', modifierPath: 'effect.luck', operation: 0, amountPerLevel: 1.0 },
+  { effect: 'Unluck', attribute: 'luck', modifierPath: 'effect.unluck', operation: 0, amountPerLevel: -1.0 }
+]
 
 function attributeLeafName (key: string): string {
   const normalized = key.toLowerCase()
   const separator = Math.max(normalized.lastIndexOf(':'), normalized.lastIndexOf('.'))
   return separator === -1 ? normalized : normalized.slice(separator + 1)
+}
+
+/**
+ * Modifier identity path: 1.21.4 attribute modifier ids are ResourceLocations
+ * (minecraft:sprinting, minecraft:effect.speed), while older code/tests may use unnamespaced
+ * names or the legacy sprinting UUID. Return the path with namespace stripped for matching.
+ */
+function attributeModifierPath (id: string | undefined): string {
+  if (typeof id !== 'string') return ''
+  const normalized = id.trim().toLowerCase()
+  if (normalized === SPRINTING_UUID) return SPRINTING_MODIFIER_PATH
+  const separator = normalized.indexOf(':')
+  return separator === -1 ? normalized : normalized.slice(separator + 1)
+}
+
+function attributeDefault (attribute: string): number {
+  return ATTRIBUTE_DEFAULTS[attributeLeafName(attribute)] ?? 0
 }
 
 /**
@@ -174,6 +260,13 @@ function lookupAttribute (
     if (attributeLeafName(key) === leaf) return value
   }
   return undefined
+}
+
+function locallyAppliedEffect (leaf: string, modifier: AttributeModifier): EffectAttributeModifier | undefined {
+  const path = attributeModifierPath(modifier.uuid)
+  return EFFECT_ATTRIBUTE_MODIFIERS.find(entry =>
+    entry.attribute === leaf && entry.modifierPath === path
+  )
 }
 
 function attributeValue (attr: AttributeInstance): number {
@@ -449,24 +542,55 @@ export class MineflayerPlayer implements PlayerLike {
     return { getAmplifier: () => info.amplifier ?? 0 }
   }
 
-  getAttributeValue (attribute: string): number {
+  private effectLevel (name: string): number {
+    const info = this.effectEntry(name)
+    if (info === undefined) return 0
+    const amplifier = typeof info.amplifier === 'number' && Number.isFinite(info.amplifier)
+      ? info.amplifier
+      : 0
+    return amplifier + 1
+  }
+
+  private resolvedAttributeValue (attribute: string): number {
     const attrs = (this.bot.entity as unknown as { attributes?: Record<string, AttributeInstance> }).attributes ?? {}
+    const leaf = attributeLeafName(attribute)
     const attr = lookupAttribute(attrs, attribute)
-    if (attr === undefined) return 0
-    return attributeValue(attr)
+    const base = attr === undefined || typeof attr.value !== 'number' || !Number.isFinite(attr.value)
+      ? attributeDefault(leaf)
+      : attr.value
+    const modifiers: AttributeModifier[] = []
+    for (const modifier of attr?.modifiers ?? []) {
+      const path = attributeModifierPath(modifier.uuid)
+      if (leaf === 'movement_speed' && path === SPRINTING_MODIFIER_PATH) continue
+      const effectEntry = locallyAppliedEffect(leaf, modifier)
+      if (effectEntry !== undefined && this.effectLevel(effectEntry.effect) > 0) continue
+      modifiers.push(modifier)
+    }
+    // Vanilla LocalPlayer#setSprinting adds/removes the sprinting modifier locally (1.21.4 id
+    // minecraft:sprinting; legacy UUID accepted for older/prismarine sources).
+    if (leaf === 'movement_speed' && this.entity().isSprinting === true) {
+      modifiers.push({ uuid: SPRINTING_UUID, operation: 2, amount: SPRINT_SPEED_MODIFIER })
+    }
+    for (const entry of EFFECT_ATTRIBUTE_MODIFIERS) {
+      if (entry.attribute !== leaf) continue
+      const level = this.effectLevel(entry.effect)
+      if (level > 0) {
+        modifiers.push({
+          uuid: entry.modifierPath,
+          operation: entry.operation,
+          amount: entry.amountPerLevel * level
+        })
+      }
+    }
+    return attributeValue({ value: base, modifiers })
+  }
+
+  getAttributeValue (attribute: string): number {
+    return this.resolvedAttributeValue(attribute)
   }
 
   getSpeed (): number {
-    const attrs = (this.bot.entity as unknown as { attributes?: Record<string, AttributeInstance> }).attributes ?? {}
-    const attr = lookupAttribute(attrs, Attributes.MOVEMENT_SPEED)
-    const base = attr ?? { value: DEFAULT_PLAYER_SPEED, modifiers: [] }
-    // Vanilla LocalPlayer#setSprinting adds/removes this modifier locally; mirror it here so
-    // getSpeed is correct regardless of whether prismarine-physics or the server applied it.
-    const modifiers = (base.modifiers ?? []).filter(m => m.uuid !== SPRINTING_UUID)
-    if (this.entity().isSprinting === true) {
-      modifiers.push({ uuid: SPRINTING_UUID, operation: 2, amount: SPRINT_SPEED_MODIFIER })
-    }
-    return attributeValue({ value: base.value, modifiers })
+    return this.resolvedAttributeValue(Attributes.MOVEMENT_SPEED)
   }
 
   getItemInHand (): ItemLike {

@@ -49,7 +49,7 @@ function makeBot (opts: { entity?: Record<string, any>; column?: ReturnType<type
     world: {
       getColumn: (cx: number, cz: number) => (cx === 0 && cz === 0 ? (opts.column ?? makeColumn()) : null)
     },
-    registry: { effectsByName: { Haste: { id: 3 } } },
+    registry: { effectsByName: { Speed: { id: 0 }, Slowness: { id: 1 }, Haste: { id: 3 }, JumpBoost: { id: 7 } } },
     inventory: { slots },
     quickBarSlot: 0,
     food: 20,
@@ -195,6 +195,79 @@ describe('MineflayerPlayer', () => {
     expect(player.getSpeed()).toBeCloseTo(0.13)
     ;(bot.entity as any).attributes = undefined
     expect(player.getSpeed()).toBeCloseTo(0.13) // default player speed with sprinting
+    ;(bot.entity as any).isSprinting = false
+    expect(player.getSpeed()).toBeCloseTo(0.1)
+  })
+
+  it('uses vanilla attribute defaults when mineflayer has no server-synced attribute', () => {
+    const bot = makeBot({ entity: { attributes: undefined } })
+    const player = new MineflayerPlayer(bot)
+    expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.1)
+    expect(player.getAttributeValue('minecraft:jump_strength')).toBeCloseTo(0.42)
+    expect(player.getAttributeValue('minecraft:gravity')).toBeCloseTo(0.08)
+    expect(player.getAttributeValue('minecraft:safe_fall_distance')).toBeCloseTo(3.0)
+    expect(player.getAttributeValue('minecraft:water_movement_efficiency')).toBeCloseTo(0)
+    expect(player.getAttributeValue('minecraft:mining_efficiency')).toBeCloseTo(0)
+    expect(player.getSpeed()).toBeCloseTo(0.1)
+    ;(bot.entity as any).isSprinting = true
+    expect(player.getSpeed()).toBeCloseTo(0.13)
+  })
+
+  it('applies server-synced modifiers and local effects on top of attribute defaults', () => {
+    const bot = makeBot({
+      entity: {
+        attributes: {
+          'generic.jump_strength': { value: 0.42, modifiers: [{ uuid: 'test', operation: 0, amount: 0.08 }] },
+          'generic.safe_fall_distance': { value: 3.0, modifiers: [] },
+          'generic.movement_speed': {
+            value: 0.1,
+            modifiers: [{ uuid: 'minecraft:effect.speed', operation: 2, amount: 0.2 }]
+          }
+        },
+        effects: {
+          0: { amplifier: 0 }, // Speed I: local 0.2f replaces the server copy, no double count
+          7: { amplifier: 1 } // Jump Boost II: +2 safe_fall_distance
+        }
+      }
+    })
+    const player = new MineflayerPlayer(bot)
+    expect(player.getAttributeValue('minecraft:jump_strength')).toBeCloseTo(0.5)
+    expect(player.getAttributeValue('minecraft:safe_fall_distance')).toBeCloseTo(5)
+    expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.12)
+    expect(player.getSpeed()).toBeCloseTo(0.12)
+
+    // Server-synced effect modifier is kept if the local effect state is absent.
+    ;(bot.entity as any).effects = {}
+    ;(bot.entity as any).attributes['generic.movement_speed'].modifiers = [
+      { uuid: 'minecraft:effect.speed', operation: 2, amount: 0.2 }
+    ]
+    expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.12)
+
+    ;(bot.entity as any).effects = { 0: { amplifier: 0 }, 1: { amplifier: 0 } } // Speed I + Slowness I
+    expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.1 * 1.2 * 0.85)
+  })
+
+  it('deduplicates the server 1.21.4 sprinting modifier id (minecraft:sprinting)', () => {
+    const bot = makeBot({
+      entity: {
+        attributes: {
+          'generic.movement_speed': {
+            value: 0.1,
+            modifiers: [{ uuid: 'minecraft:sprinting', operation: 2, amount: 0.3 }]
+          }
+        }
+      }
+    })
+    const player = new MineflayerPlayer(bot)
+    // non-sprinting: the local sprinting flag owns the modifier, so the server copy is removed
+    expect(player.getSpeed()).toBeCloseTo(0.1)
+    ;(bot.entity as any).isSprinting = true
+    expect(player.getSpeed()).toBeCloseTo(0.13) // not 0.1 * 1.3 * 1.3 = 0.169
+    expect(player.getAttributeValue('minecraft:movement_speed')).toBeCloseTo(0.13)
+    ;(bot.entity as any).attributes['generic.movement_speed'].modifiers = [
+      { uuid: 'sprinting', operation: 2, amount: 0.3 }
+    ]
+    expect(player.getSpeed()).toBeCloseTo(0.13)
     ;(bot.entity as any).isSprinting = false
     expect(player.getSpeed()).toBeCloseTo(0.1)
   })

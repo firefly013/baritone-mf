@@ -404,15 +404,93 @@ function isHoneyBlock (block: BlockLike | null | undefined): boolean {
  * the entity position first and falls back to the block 0.500001 below (BlockPos.containing(y -
  * 0.500001)).
  */
-function jumpFactorAt (world: WorldLike, pos: VecLike): number {
+interface SupportingBlock {
+  x: number
+  y: number
+  z: number
+  block: BlockLike
+}
+
+/**
+ * Level.findSupportingBlock for the thin slice just below the entity box (Entity.updateSupportingBlockPos
+ * passes playerBB shrunk to [minY - 1e-6, minY]). Picks the block whose collision shape intersects the
+ * slice, nearest to the entity position by block center distance; this is what makes a honey block
+ * under the edge of the player box count even when the player center is over adjacent air.
+ */
+function findSupportingBlock (world: WorldLike, pos: VecLike, halfWidth: number): SupportingBlock | null {
+  const minX = pos.x - halfWidth
+  const maxX = pos.x + halfWidth
+  const minZ = pos.z - halfWidth
+  const maxZ = pos.z + halfWidth
+  const sliceMinY = pos.y - 1e-6
+  const sliceMaxY = pos.y
+  let best: SupportingBlock | null = null
+  let bestDistance = Number.POSITIVE_INFINITY
+  const cursor = new Vec3(0, 0, 0)
+  for (let y = Math.floor(sliceMinY); y <= Math.floor(sliceMaxY); y++) {
+    for (let x = Math.floor(minX); x <= Math.floor(maxX); x++) {
+      for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z++) {
+        cursor.set(x, y, z)
+        const block = world.getBlock(cursor)
+        if (block === null || block === undefined || !Array.isArray(block.shapes)) continue
+        let intersects = false
+        for (const shape of block.shapes) {
+          if (shape.length < 6) continue
+          const boxMinX = x + shape[0]!
+          const boxMinY = y + shape[1]!
+          const boxMinZ = z + shape[2]!
+          const boxMaxX = x + shape[3]!
+          const boxMaxY = y + shape[4]!
+          const boxMaxZ = z + shape[5]!
+          if (boxMaxX > minX && boxMinX < maxX &&
+              boxMaxY > sliceMinY && boxMinY < sliceMaxY &&
+              boxMaxZ > minZ && boxMinZ < maxZ) {
+            intersects = true
+            break
+          }
+        }
+        if (!intersects) continue
+        const dx = (x + 0.5) - pos.x
+        const dy = (y + 0.5) - pos.y
+        const dz = (z + 0.5) - pos.z
+        const distance = dx * dx + dy * dy + dz * dz
+        if (distance < bestDistance) {
+          bestDistance = distance
+          best = { x, y, z, block }
+        }
+      }
+    }
+  }
+  return best
+}
+
+function isWallOrFenceGate (block: BlockLike | null | undefined): boolean {
+  const name = typeof block?.name === 'string' ? block.name : ''
+  return name === 'wall' || name.endsWith('_wall') || name.endsWith('_fence_gate')
+}
+
+/**
+ * Entity.jumpPowerScale (bum.java:734-766 aS/e): feet block's jump factor first; otherwise the
+ * block 0.500001 below, using the supporting block's x/z when present. For walls/fence gates
+ * e(0.500001) keeps the supporting block's own y. Only honey_block has a non-default factor (0.5f).
+ */
+function jumpFactorAt (world: WorldLike, pos: VecLike, halfWidth: number): number {
   const feet = world.getBlock(new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)))
   if (isHoneyBlock(feet)) return FLOAT_0_5
-  const below = world.getBlock(new Vec3(
-    Math.floor(pos.x),
-    Math.floor(pos.y - F32(0.500001)),
-    Math.floor(pos.z)
-  ))
-  return isHoneyBlock(below) ? FLOAT_0_5 : 1
+  const support = findSupportingBlock(world, pos, halfWidth)
+  let belowPos: Vec3
+  if (support !== null) {
+    belowPos = isWallOrFenceGate(support.block)
+      ? new Vec3(support.x, support.y, support.z)
+      : new Vec3(support.x, Math.floor(pos.y - F32(0.500001)), support.z)
+  } else {
+    belowPos = new Vec3(
+      Math.floor(pos.x),
+      Math.floor(pos.y - F32(0.500001)),
+      Math.floor(pos.z)
+    )
+  }
+  return isHoneyBlock(world.getBlock(belowPos)) ? FLOAT_0_5 : 1
 }
 
 function resolveJumpStrength (state: PhysicsStateLike, bot: PhysicsBotLike): number {
@@ -435,9 +513,10 @@ function applyGroundJump (
   state: PhysicsStateLike,
   world: WorldLike,
   hasWorld: boolean,
-  bot: PhysicsBotLike
+  bot: PhysicsBotLike,
+  halfWidth: number
 ): void {
-  const jumpFactor = hasWorld ? jumpFactorAt(world, state.pos) : 1
+  const jumpFactor = hasWorld ? jumpFactorAt(world, state.pos, halfWidth) : 1
   const jumpStrength = F32(resolveJumpStrength(state, bot))
   let jumpPower = F32(jumpStrength * jumpFactor)
   const jumpBoost = finiteNumber(state.jumpBoost) ?? 0
@@ -606,6 +685,14 @@ function finiteNumber (value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+/** 1.21.4 attribute modifier ids are ResourceLocations; also accept unnamespaced/legacy UUIDs. */
+function attributeModifierPath (id: string): string {
+  const normalized = id.trim().toLowerCase()
+  if (normalized === SPRINTING_UUID) return 'sprinting'
+  const separator = normalized.indexOf(':')
+  return separator === -1 ? normalized : normalized.slice(separator + 1)
+}
+
 function parseAttributeModifiers (attr: AttributeInstanceLike | undefined): ParsedAttributeModifier[] {
   if (attr === undefined || !Array.isArray(attr.modifiers)) return []
   const out: ParsedAttributeModifier[] = []
@@ -648,20 +735,18 @@ function resolveMovementSpeed (state: PhysicsStateLike, bot: PhysicsBotLike, isS
   const base = attr === undefined
     ? FLOAT_0_1
     : finiteNumber(attr.value) ?? finiteNumber(attr.base) ?? FLOAT_0_1
+  const speedLevel = finiteNumber(state.speed) ?? 0
+  const slownessLevel = finiteNumber(state.slowness) ?? 0
   const modifiers: ParsedAttributeModifier[] = []
   for (const modifier of parseAttributeModifiers(attr)) {
-    if (modifier.id.includes('sprinting') ||
-        modifier.id.includes(SPRINTING_UUID) ||
-        modifier.id.includes('effect.speed') ||
-        modifier.id.includes('effect.slowness')) {
-      continue
-    }
+    const path = attributeModifierPath(modifier.id)
+    if (path === 'sprinting') continue
+    if (speedLevel > 0 && path === 'effect.speed') continue
+    if (slownessLevel > 0 && path === 'effect.slowness') continue
     modifiers.push(modifier)
   }
   if (isSprinting) modifiers.push({ id: SPRINTING_UUID, operation: 2, amount: FLOAT_0_3 })
-  const speedLevel = finiteNumber(state.speed) ?? 0
   if (speedLevel > 0) modifiers.push({ id: 'effect.speed', operation: 2, amount: FLOAT_0_2 * speedLevel })
-  const slownessLevel = finiteNumber(state.slowness) ?? 0
   if (slownessLevel > 0) modifiers.push({ id: 'effect.slowness', operation: 2, amount: FLOAT_NEG_0_15 * slownessLevel })
   const value = applyAttributeModifiers(base, modifiers)
   return Math.min(1024, Math.max(0, value))
@@ -1214,6 +1299,16 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     //    water, and has no swim pose pitch pull; both are restored here from vanilla 1.21.4.
     const preFlying = Boolean(state.flying)
     const wantsJump = Boolean(control.jump || state.jumpQueued)
+    const fallFlyingBox = Boolean(state.elytraFlying) || Boolean(entity.elytraFlying) || previousPose === 'fall_flying'
+    // Player.updatePlayerPose resolves pose from the current flags AND clearance; in particular a
+    // forced crouch persists after sneak release while standing does not fit (1.5-1.8 clearance).
+    // Use that resolved pose for prismarine's collision box instead of raw sneak input.
+    const physicsPose = hasWorld
+      ? updatePose(world, pos, previousPose, swimming, fallFlyingBox, sneaking, preFlying)
+      : (swimming ? 'swimming' : fallFlyingBox ? 'fall_flying' : (sneaking && !preFlying) ? 'crouching' : 'standing')
+    const physicsDims = dimensionsForPose(physicsPose)
+    const physicsHeight = physicsDims.height
+    const physicsHalfWidth = physicsDims.width / 2
     let jumpTicksAfter: number | null = null
     if (wantsJump && !preFlying) {
       let cooldown = Number(state.jumpTicks ?? 0)
@@ -1238,7 +1333,7 @@ class PhysicsExtensionImpl implements PhysicsExtension {
         swimUpward = 'water'
       }
       if (groundJump) {
-        applyGroundJump(state, world, hasWorld, bot)
+        applyGroundJump(state, world, hasWorld, bot, physicsHalfWidth)
       } else if (swimUpward !== null) {
         // LivingEntity.swimUpward / jumpInLiquid: vel.y += 0.04
         state.vel.y += 0.04
@@ -1272,10 +1367,6 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     // movement branch (after the jump boost / swim pull above)
     const yAtBranchStart = state.vel.y
     const preOnGround = Boolean(state.onGround)
-
-    const fallFlyingBox = Boolean(state.elytraFlying) || Boolean(entity.elytraFlying) || previousPose === 'fall_flying'
-    const smallPoseBox = swimming || fallFlyingBox
-    const physicsHeight = smallPoseBox ? 0.6 : (sneaking && !preFlying ? 1.5 : 1.8)
 
     // 4. Vanilla LivingEntity.travel water branch acceleration/drag inputs. prismarine blends
     //    depth strider with a hardcoded 0.7 acceleration base and 0.8/0.546 doubles, so its
@@ -1315,7 +1406,7 @@ class PhysicsExtensionImpl implements PhysicsExtension {
     const savedHeight = physicsWithDimensions.playerHeight
     const savedWaterInertia = physicsWithDimensions.waterInertia
     const savedLiquidAcceleration = physicsWithDimensions.liquidAcceleration
-    physicsWithDimensions.playerHalfWidth = 0.3
+    physicsWithDimensions.playerHalfWidth = physicsHalfWidth
     physicsWithDimensions.playerHeight = physicsHeight
     physicsWithDimensions.waterInertia = FLOAT_0_8
     physicsWithDimensions.liquidAcceleration = FLOAT_0_02

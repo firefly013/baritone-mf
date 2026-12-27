@@ -330,6 +330,35 @@ describe('installPhysicsExtension', () => {
     expect(bot.physics.playerHeight).toBe(1.8)
   })
 
+  it('keeps the resolved crouching hitbox after sneak release under 1.5-1.8 clearance', () => {
+    const overheadWorld = {
+      getBlock (pos: { x: number; y: number; z: number }) {
+        const y = Math.floor(pos.y)
+        if (y === 65) {
+          return { type: STONE, metadata: 0, name: 'stone', shapes: [[0, 0.5, 0, 1, 1, 1]], boundingBox: 'block' }
+        }
+        return block('air')
+      }
+    }
+    const bot = makeBot(new Vec3(0.5, 64, 0.5))
+    bot.entity.pose = 'crouching'
+    bot.entity.height = 1.5
+    bot.entity.eyeHeight = 1.27
+    ;(bot.physics as any).playerHeight = 1.8
+    ;(bot.physics as any).playerHalfWidth = 0.3
+    const seen: { height: number; halfWidth: number }[] = []
+    bot.physics.simulatePlayer = vi.fn((state: any) => {
+      seen.push({ height: bot.physics.playerHeight, halfWidth: bot.physics.playerHalfWidth })
+      return state
+    })
+    installPhysicsExtension(bot, null)
+    // sneak input is released, but standing does not fit under the 1.5-height slab overhang
+    bot.physics.simulatePlayer(makeState(bot, { sneak: false }), overheadWorld)
+    expect(seen[0]).toEqual({ height: 1.5, halfWidth: 0.3 })
+    expect(bot.entity.pose).toBe('crouching')
+    expect(bot.entity.eyeHeight).toBe(1.27)
+  })
+
   it('uses vanilla ground jump power (jump_strength, honey 0.5 factor, max with upward velocity)', () => {
     const HONEY = (registryFactory('1.21.4') as unknown as {
       blocksByName: Record<string, { id: number } | undefined>
@@ -371,6 +400,45 @@ describe('installPhysicsExtension', () => {
 
     const highVelocity = runJump({ velY: 0.6 })
     expect(highVelocity.observed[0]).toBeCloseTo(0.6, 12)
+
+    // Honey block under only the edge of the player box still supports the jump when the center
+    // is over adjacent air (vanilla mainSupportingBlockPos / findSupportingBlock).
+    const HONEY_ID = HONEY
+    const edgeWorld = {
+      getBlock (pos: { x: number; y: number; z: number }) {
+        const x = Math.floor(pos.x)
+        const y = Math.floor(pos.y)
+        const z = Math.floor(pos.z)
+        if (x === 0 && y === 63 && z === 0) {
+          return { type: HONEY_ID, metadata: 0, name: 'honey_block', shapes: [[0, 0, 0, 1, 1, 1]], boundingBox: 'block' }
+        }
+        return block('air')
+      }
+    }
+    const edgeBot = makeBot(new Vec3(1.0, 64, 0.5))
+    const edgeObserved: number[] = []
+    edgeBot.physics.simulatePlayer = vi.fn((state: any) => {
+      edgeObserved.push(state.vel.y)
+      return state
+    })
+    installPhysicsExtension(edgeBot, null)
+    const edgeState = makeState(edgeBot, { jump: true })
+    edgeState.onGround = true
+    edgeBot.physics.simulatePlayer(edgeState, edgeWorld)
+    expect(edgeObserved[0]).toBeCloseTo(Math.fround(Math.fround(0.42) * Math.fround(0.5)), 12)
+
+    // Center over plain air without a supporting honey block uses 1.0 factor.
+    const airBot = makeBot(new Vec3(2.0, 64, 0.5))
+    const airObserved: number[] = []
+    airBot.physics.simulatePlayer = vi.fn((state: any) => {
+      airObserved.push(state.vel.y)
+      return state
+    })
+    installPhysicsExtension(airBot, null)
+    const airState = makeState(airBot, { jump: true })
+    airState.onGround = true
+    airBot.physics.simulatePlayer(airState, edgeWorld)
+    expect(airObserved[0]).toBeCloseTo(Math.fround(0.42), 12)
   })
 
   it('syncs crouching pose and eye height when forced control state changes after physics', () => {
