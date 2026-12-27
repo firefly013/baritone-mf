@@ -60,6 +60,62 @@ describe('generated 1.21.4 block drops', () => {
     }
   })
 
+  it('inherits standing loot tables for the 60 wall-attached blocks like vanilla Block#getLootTable', () => {
+    const wallAttached = (name: string): boolean => {
+      const segments = name.split('_')
+      if (!segments.includes('wall')) return false
+      return name === 'wall_torch' ||
+        name.endsWith('_wall_torch') ||
+        name.endsWith('_wall_sign') ||
+        name.endsWith('_wall_hanging_sign') ||
+        name.endsWith('_wall_skull') ||
+        name.endsWith('_wall_head') ||
+        name.endsWith('_wall_banner') ||
+        name.endsWith('_wall_fan')
+    }
+    const standingCounterpart = (name: string): string =>
+      name.split('_').filter(segment => segment !== 'wall').join('_')
+    const wallBlocks = Object.keys(BLOCK_DROPS).filter(wallAttached)
+    expect(wallBlocks).toHaveLength(60)
+    for (const wall of wallBlocks) {
+      const standing = standingCounterpart(wall)
+      expect(BLOCK_DROPS[standing], `${wall} -> ${standing}`).toBeDefined()
+      expect(BLOCK_DROPS[wall], `${wall} drops equal ${standing}`).toEqual(BLOCK_DROPS[standing])
+    }
+
+    // Representatives from every wall-attached family.
+    expect(normal('wall_torch')).toEqual(['torch'])
+    expect(silk('wall_torch')).toEqual(['torch'])
+    expect(normal('redstone_wall_torch')).toEqual(['redstone_torch'])
+    expect(normal('soul_wall_torch')).toEqual(['soul_torch'])
+    expect(normal('oak_wall_sign')).toEqual(['oak_sign'])
+    expect(silk('oak_wall_sign')).toEqual(['oak_sign'])
+    expect(normal('white_wall_banner')).toEqual(['white_banner'])
+    expect(silk('white_wall_banner')).toEqual(['white_banner'])
+    expect(normal('skeleton_wall_skull')).toEqual(['skeleton_skull'])
+    expect(silk('skeleton_wall_skull')).toEqual(['skeleton_skull'])
+    expect(normal('player_wall_head')).toEqual(['player_head'])
+    expect(silk('player_wall_head')).toEqual(['player_head'])
+    expect(normal('tube_coral_wall_fan')).toEqual([])
+    expect(silk('tube_coral_wall_fan')).toEqual(['tube_coral_fan'])
+    expect(silk('tube_coral_wall_fan')).toEqual(silk('tube_coral_fan'))
+    expect(normal('dead_tube_coral_wall_fan')).toEqual([])
+    expect(silk('dead_tube_coral_wall_fan')).toEqual(['dead_tube_coral_fan'])
+
+    // The 20 genuinely loot-table-less blocks stay empty (60 wall + 20 no-table = the 80
+    // blocks without data/minecraft/loot_table/blocks/<name>.json in the 1.21.4 jar).
+    const noLootTable = [
+      'air', 'bedrock', 'water', 'lava', 'piston_head', 'moving_piston', 'end_portal',
+      'end_portal_frame', 'command_block', 'repeating_command_block', 'chain_command_block',
+      'barrier', 'light', 'end_gateway', 'structure_void', 'bubble_column', 'void_air',
+      'cave_air', 'structure_block', 'jigsaw'
+    ]
+    expect(noLootTable).toHaveLength(20)
+    for (const block of noLootTable) {
+      expect(BLOCK_DROPS[block], block).toEqual({ normal: [], silk: [] })
+    }
+  })
+
   it('matches well-known 1.21.4 block drops', () => {
     expect(normal('pale_oak_log')).toEqual(['pale_oak_log'])
     expect(silk('pale_oak_log')).toEqual(['pale_oak_log'])

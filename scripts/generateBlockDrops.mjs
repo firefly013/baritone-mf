@@ -862,9 +862,93 @@ try {
 
 const tags = { item: itemTags, block: blockTags }
 
-function evaluateBlock (blockName, lootTable, silkTouch) {
+// Vanilla Blocks copies a standing block's loot table onto its wall-attached variants
+// (wall torches, wall signs/hanging signs, wall skulls/heads, wall banners, coral wall fans)
+// via Block#getLootTable(), so blocks without their own loot_table/blocks/<name>.json inherit
+// the table of their standing counterpart. The standing counterpart is found by removing the
+// underscore-delimited "wall" token (wall_torch -> torch, redstone_wall_torch -> redstone_torch,
+// oak_wall_sign -> oak_sign, tube_coral_wall_fan -> tube_coral_fan, ...). Direct files always
+// win; the remaining missing blocks must be exactly the vanilla no-loot-table blocks.
+const EXPECTED_NO_LOOT_TABLE_BLOCKS = new Set([
+  'air',
+  'bedrock',
+  'water',
+  'lava',
+  'piston_head',
+  'moving_piston',
+  'end_portal',
+  'end_portal_frame',
+  'command_block',
+  'repeating_command_block',
+  'chain_command_block',
+  'barrier',
+  'light',
+  'end_gateway',
+  'structure_void',
+  'bubble_column',
+  'void_air',
+  'cave_air',
+  'structure_block',
+  'jigsaw'
+])
+const EXPECTED_WALL_TABLE_COUNT = 60
+const EXPECTED_MISSING_TABLE_COUNT = 20
+
+function wallStandingCounterpart (blockName) {
+  const segments = blockName.split('_')
+  if (!segments.includes('wall')) {
+    return null
+  }
+  const counterpart = segments.filter(segment => segment !== 'wall').join('_')
+  return counterpart === '' ? null : counterpart
+}
+
+const lootTableForBlock = new Map()
+const wallResolvedTables = new Map()
+const blocksWithoutLootTable = new Set()
+for (const blockName of blockInfo.keys()) {
+  const direct = lootTables.get(blockName)
+  if (direct !== undefined) {
+    lootTableForBlock.set(blockName, direct)
+    continue
+  }
+  const counterpart = wallStandingCounterpart(blockName)
+  const inherited = counterpart === null ? undefined : lootTables.get(counterpart)
+  if (counterpart !== null && inherited !== undefined) {
+    lootTableForBlock.set(blockName, inherited)
+    wallResolvedTables.set(blockName, counterpart)
+  } else {
+    blocksWithoutLootTable.add(blockName)
+  }
+}
+
+if (wallResolvedTables.size !== EXPECTED_WALL_TABLE_COUNT) {
+  fail('block loot table lookup',
+    `expected ${EXPECTED_WALL_TABLE_COUNT} wall-attached blocks to inherit a standing loot table, got ${wallResolvedTables.size}: ${[...wallResolvedTables.keys()].sort().join(', ')}`)
+}
+for (const [blockName, counterpart] of wallResolvedTables) {
+  if (!lootTables.has(counterpart)) {
+    fail(blockName, `resolved wall counterpart ${counterpart} has no loot table`)
+  }
+}
+if (blocksWithoutLootTable.size !== EXPECTED_MISSING_TABLE_COUNT) {
+  fail('block loot table lookup',
+    `expected ${EXPECTED_MISSING_TABLE_COUNT} blocks without a loot table, got ${blocksWithoutLootTable.size}: ${[...blocksWithoutLootTable].sort().join(', ')}`)
+}
+for (const blockName of blocksWithoutLootTable) {
+  if (!EXPECTED_NO_LOOT_TABLE_BLOCKS.has(blockName)) {
+    fail(blockName, 'missing loot table block is not in the expected vanilla no-loot-table list')
+  }
+}
+for (const blockName of EXPECTED_NO_LOOT_TABLE_BLOCKS) {
+  if (!blocksWithoutLootTable.has(blockName)) {
+    fail(blockName, 'expected block without a loot table unexpectedly resolved or has a loot table')
+  }
+}
+
+function evaluateBlock (blockName, lootTable, silkTouch, tableName) {
   const ctx = makeContext(blockName, silkTouch)
-  const stacks = evaluateTable(lootTable, ctx, tags, `${blockName}.json`)
+  const stacks = evaluateTable(lootTable, ctx, tags, `${blockName} <- ${tableName}`)
   const ids = new Set()
   for (const stack of stacks) {
     const id = itemIdByName.get(stack.item)
@@ -882,19 +966,20 @@ function unionSorted (a, b) {
 
 const dropEntries = new Map()
 for (const blockName of [...blockInfo.keys()].sort()) {
-  const table = lootTables.get(blockName)
+  const table = lootTableForBlock.get(blockName)
   let normal = []
   let silk = []
   if (table !== undefined) {
+    const tableName = wallResolvedTables.get(blockName) ?? blockName
     try {
-      const normalItems = evaluateBlock(blockName, table, false)
-      const silkItems = evaluateBlock(blockName, table, true)
+      const normalItems = evaluateBlock(blockName, table, false, tableName)
+      const silkItems = evaluateBlock(blockName, table, true, tableName)
       normal = unionSorted(normalItems, [])
       // Upstream runs the normal roll and then, for considerSilkTouch, also runs the
       // silk-touch roll and unions both item lists.
       silk = unionSorted(normalItems, silkItems)
     } catch (error) {
-      throw new Error(`Failed evaluating loot table for ${blockName}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+      throw new Error(`Failed evaluating loot table for ${blockName} (table ${tableName}): ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
     }
   }
   dropEntries.set(blockName, { normal, silk })
@@ -913,8 +998,9 @@ generated += '// Do not edit manually; regenerate with:\n'
 generated += '//   node scripts/generateBlockDrops.mjs /path/to/server-1.21.4.jar\n'
 generated += `// server jar sha256: ${jarHash}\n`
 generated += '//\n'
-generated += '// Each block maps to the item ids dropped by evaluating its vanilla block loot table with\n'
-generated += '// Baritone\'s synthetic LootParams: tool = netherite_pickaxe, default block state, origin 0,\n'
+generated += '// Each block maps to the item ids dropped by evaluating its vanilla block loot table\n'
+generated += '// (wall-attached blocks inherit their standing counterpart\'s table via Block#getLootTable)\n'
+generated += '// with Baritone\'s synthetic LootParams: tool = netherite_pickaxe, default block state, origin 0,\n'
 generated += '// LegacyRandomSource seed 1. `normal` is the non-silk roll; `silk` is the upstream\n'
 generated += '// considerSilkTouch union of the normal roll and a silk_touch level 1 netherite pickaxe roll.\n'
 generated += '\n'
@@ -933,5 +1019,5 @@ writeFileSync(OUT_PATH, generated, 'utf8')
 
 const nonEmpty = [...dropEntries.values()].filter(entry => entry.normal.length > 0 || entry.silk.length > 0).length
 console.log(`Wrote ${OUT_PATH}`)
-console.log(`Evaluated ${lootTables.size} block loot tables across ${dropEntries.size} registry blocks (${nonEmpty} with drops).`)
+console.log(`Evaluated ${lootTables.size} block loot tables across ${dropEntries.size} registry blocks (${nonEmpty} with drops; ${wallResolvedTables.size} wall-attached blocks inherited standing tables; ${blocksWithoutLootTable.size} blocks have no loot table).`)
 console.log(`server jar sha256: ${jarHash}`)
