@@ -126,6 +126,44 @@ class MineflayerEntity implements EntityLike {
     return this.entity.crouching === true || this.entity.isSneaking === true
   }
 
+  isAlive (): boolean {
+    if (this.entity.isValid === false) return false
+    return typeof this.entity.health !== 'number' || this.entity.health > 0
+  }
+
+  onGround (): boolean {
+    return this.entity.onGround === true
+  }
+
+  getId (): number {
+    return this.entity.id as number
+  }
+
+  distanceToSqr (other: EntityLike | PlayerLike): number {
+    const dx = this.getX() - other.getX()
+    const dy = this.getY() - other.getY()
+    const dz = this.getZ() - other.getZ()
+    return dx * dx + dy * dy + dz * dz
+  }
+
+  equals (other: unknown): boolean {
+    if (this === other) return true
+    if (other === null || other === undefined) return false
+    if (other instanceof MineflayerEntity) {
+      return this.entity === other.entity ||
+        (this.entity.id !== undefined && this.entity.id === other.entity.id)
+    }
+    const getId = (other as { getId?: () => number }).getId
+    if (typeof getId === 'function' && this.entity.id !== undefined) {
+      return this.entity.id === getId.call(other)
+    }
+    return false
+  }
+
+  isSpectator (): boolean {
+    return this.entity.gamemode === 'spectator' || this.entity.gameMode === 'spectator'
+  }
+
   getItem (): ItemLike | null {
     const getDroppedItem = (this.entity as { getDroppedItem?: () => unknown }).getDroppedItem
     if (typeof getDroppedItem !== 'function') {

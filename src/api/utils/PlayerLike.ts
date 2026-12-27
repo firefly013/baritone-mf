@@ -98,4 +98,8 @@ export interface PlayerLike {
   isCreative(): boolean
   inventoryMenu: { containerId: number }
   containerMenu: { containerId: number }
+  /** Entity#getId, used to compare the player entity against world entities. */
+  getId?(): number
+  isAlive?(): boolean
+  isSpectator?(): boolean
 }

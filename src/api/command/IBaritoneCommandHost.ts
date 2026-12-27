@@ -10,11 +10,6 @@ import type { IBaritone } from '../IBaritone'
 import type { IPlayerContext } from '../utils/IPlayerContext'
 import type { ICommandManager } from './ICommandManager'
 import type { ChatFormatting } from './ChatFormatting'
-import type {
-  HostExploreProcess,
-  HostFarmProcess,
-  HostFollowProcess,
-} from './HostProcesses'
 
 export interface IBaritoneCommandHost extends IBaritone {
 
@@ -32,15 +27,6 @@ export interface IBaritoneCommandHost extends IBaritone {
   /** Persists the current settings to the default settings file via SettingsUtil.save. */
   saveSettings(): void
 
-
-  /** Phase 2 hook: upstream IBaritone.getFollowProcess(). */
-  getFollowProcess?(): HostFollowProcess | undefined
-
-  /** Phase 2 hook: upstream IBaritone.getFarmProcess(). */
-  getFarmProcess?(): HostFarmProcess | undefined
-
-  /** Phase 2 hook: upstream IBaritone.getExploreProcess(). */
-  getExploreProcess?(): HostExploreProcess | undefined
 
   /** Phase 2 hook: upstream IBaritone.openClick() used by `click`. */
   openClick?(): void

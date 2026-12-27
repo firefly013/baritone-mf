@@ -280,6 +280,18 @@ class FakeHost implements IBaritoneCommandHost {
     return this.selectionManager
   }
 
+  getFollowProcess (): never {
+    throw new Error('unused')
+  }
+
+  getFarmProcess (): never {
+    throw new Error('unused')
+  }
+
+  getExploreProcess (): never {
+    throw new Error('unused')
+  }
+
   settings (): Settings {
     return this.settingsState
   }

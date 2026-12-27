@@ -13,9 +13,13 @@ import type { IPathingControlManager } from './pathing/calc/IPathingControlManag
 import type { ICustomGoalProcess } from './process/ICustomGoalProcess'
 import type { IGetToBlockProcess } from './process/IGetToBlockProcess'
 import type { IMineProcess } from './process/IMineProcess'
+import type { IFollowProcess } from './process/IFollowProcess'
+import type { IFarmProcess } from './process/IFarmProcess'
+import type { IExploreProcess } from './process/IExploreProcess'
 import type { IEventBus } from './event/listener/IEventBus'
 import type { Settings } from './Settings'
 import type { Goal } from './pathing/goals/Goal'
+import type { ItemLike } from './utils/PlayerLike'
 
 export interface IBaritone {
   getPathingBehavior(): IPathingBehavior
@@ -35,12 +39,18 @@ export interface IBaritone {
   /** Phase 4 adds the full IElytraProcess; the CustomGoalProcess hook is optional until then. */
   getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
   /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional like getElytraProcess. */
-  getInventoryBehavior?(): { hasGenericThrowaway(): boolean }
+  getInventoryBehavior?(): {
+    hasGenericThrowaway(): boolean
+    throwaway(select: boolean, desired: (stack: ItemLike) => boolean): boolean
+  }
   /** The selection manager for this Baritone instance. */
   getSelectionManager(): ISelectionManager
   getGetToBlockProcess(): IGetToBlockProcess
   /** Mine process (Phase 2). */
   getMineProcess(): IMineProcess
+  getFollowProcess(): IFollowProcess
+  getFarmProcess(): IFarmProcess
+  getExploreProcess(): IExploreProcess
   /** Concrete Baritone exposes this like upstream (InventoryBehavior's stationary-move hook). */
   getInventoryPauserProcess?(): { stationaryForInventoryMove(): boolean }
 }

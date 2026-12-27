@@ -1,4 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { IFollowProcess } from '../../src/api/process/IFollowProcess'
+import type { IFarmProcess } from '../../src/api/process/IFarmProcess'
+import type { IExploreProcess } from '../../src/api/process/IExploreProcess'
 import type { IMineProcess } from '../../src/api/process/IMineProcess'
 import { SelectionManager } from '../../src/selection/SelectionManager'
 import type { ISelectionManager } from '../../src/api/selection/ISelectionManager'
@@ -315,16 +318,16 @@ class FakeHost implements IBaritoneCommandHost {
     return this.mineProcessProvider?.() as unknown as IMineProcess
   }
 
-  getFollowProcess (): HostFollowProcess | undefined {
-    return this.followProcessProvider?.()
+  getFollowProcess (): IFollowProcess {
+    return this.followProcessProvider?.() as unknown as IFollowProcess
   }
 
-  getFarmProcess (): HostFarmProcess | undefined {
-    return this.farmProcessProvider?.()
+  getFarmProcess (): IFarmProcess {
+    return this.farmProcessProvider?.() as unknown as IFarmProcess
   }
 
-  getExploreProcess (): HostExploreProcess | undefined {
-    return this.exploreProcessProvider?.()
+  getExploreProcess (): IExploreProcess {
+    return this.exploreProcessProvider?.() as unknown as IExploreProcess
   }
   getGameDirectory?: () => string | undefined
   getWorldScanner?: () => { repack(ctx: IPlayerContext): number }
