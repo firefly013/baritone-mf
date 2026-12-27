@@ -20,6 +20,8 @@ export interface WorldLike extends LoadedChunkSource {
   isLoaded(x: number, z: number): boolean
   clip(start: Vec3, end: Vec3, options: ClipOptions): HitResult
   getWorldBorder?(): WorldBorderLike
+  /** Upstream Level#dimensionType(); `ultraWarm()` is true in the nether. */
+  dimensionType?(): { ultraWarm(): boolean }
   /** Disconnect from the server (used by disconnectOnArrival). */
   disconnect?(): void
 }
