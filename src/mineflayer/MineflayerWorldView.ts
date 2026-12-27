@@ -4,9 +4,10 @@ import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
 import { BlockState } from '../utils/BlockState'
 import { clip } from '../utils/BlockClip'
-import { MineflayerLoadedChunkSource, type ColumnLike } from './worldBridge'
+import { captureChunk, MineflayerLoadedChunkSource } from './worldBridge'
 import type { WorldLike, ClipOptions } from '../api/utils/WorldLike'
 import type { HitResult } from '../api/utils/HitResult'
+import type { ChunkSnapshot } from '../utils/WorldView'
 import type { WorldBorderLike } from '../api/utils/WorldBorderLike'
 
 const AIR = BlockState.fromStateId(0)
@@ -84,14 +85,14 @@ export class MineflayerWorldView implements WorldLike {
   }
 
   // LevelLike shape used by GameEventHandler's chunk event handling (Task 2 stand-in / Task 18).
-  getChunkSource (): { getChunk(x: number, z: number, unused: null, load: false): ColumnLike | null } {
+  // getChunk returns a ChunkSnapshot so CachedWorld.queueForPacking receives the shape it expects.
+  getChunkSource (): { getChunk(x: number, z: number, unused: null, load: false): ChunkSnapshot | null } {
     return {
       getChunk: (x: number, z: number) => this.getChunk(x, z)
     }
   }
 
-  getChunk (x: number, z: number): ColumnLike | null {
-    const world = this.bot.world as unknown as { getColumn(cx: number, cz: number): ColumnLike | null | undefined }
-    return world.getColumn(x, z) ?? null
+  getChunk (x: number, z: number): ChunkSnapshot | null {
+    return captureChunk(this.bot, x, z)
   }
 }
