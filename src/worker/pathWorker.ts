@@ -413,6 +413,9 @@ export function handleSearchRequest (message: SearchRequestMessage, state: PathW
 
     const [startX, startY, startZ] = message.start
     const start = new BetterBlockPos(startX, startY, startZ)
+    const realStart = message.realStart === undefined
+      ? start
+      : new BetterBlockPos(message.realStart[0], message.realStart[1], message.realStart[2])
     const previousPath = message.previousPath === null
       ? null
       : new SnapshotPath(
@@ -420,7 +423,7 @@ export function handleSearchRequest (message: SearchRequestMessage, state: PathW
           goal
         )
     const favoring = new Favoring(previousPath, context)
-    const finder = new AStarPathFinder(start, startX, startY, startZ, goal, favoring, context)
+    const finder = new AStarPathFinder(realStart, startX, startY, startZ, goal, favoring, context)
     if (message.cancelBuffer !== undefined) {
       finder.cancelFlag = new Int32Array(message.cancelBuffer)
     }

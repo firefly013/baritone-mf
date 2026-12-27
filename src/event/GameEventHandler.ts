@@ -14,143 +14,47 @@ import type { BlockInteractEvent } from '../api/event/events/BlockInteractEvent'
 import type { RotationMoveEvent } from '../api/event/events/RotationMoveEvent'
 import type { SprintStateEvent } from '../api/event/events/SprintStateEvent'
 import type { PacketEvent } from '../api/event/events/PacketEvent'
+import type { IBaritone } from '../api/IBaritone'
+import { BlockStateInterface } from '../utils/BlockStateInterface'
+import { CachedChunk } from '../cache/CachedChunk'
+import type { WorldProvider, InitWorldOptions } from '../cache/WorldProvider'
+import type { ChunkSnapshot } from '../utils/WorldView'
 
-// Minimal host shape used until Task 18 wires the real IBaritone. The field/method names and
-// the semantics GameEventHandler relies on match the upstream Baritone / WorldProvider APIs.
-// Task 18 replaces these stand-ins with the real Settings, IWorldData and WorldProvider types.
-
-/** Minimal stand-in for src/api/Settings.ts (Task 3). */
-export interface Settings {
-  repackOnAnyBlockChange: { value: boolean }
+/**
+ * Extra Level methods used by onChunkEvent (upstream Level#getChunkSource/getChunk).
+ * MineflayerWorldView exposes them; other WorldLike implementations must too once chunk events flow.
+ */
+export interface LevelChunkAccess {
+  getChunkSource(): { getChunk(x: number, z: number, unused: null, load: false): ChunkSnapshot | null }
+  getChunk(x: number, z: number): ChunkSnapshot | null
 }
-
-/** Minimal stand-in for src/api/cache/IWorldData.ts (Task 5). */
-export interface IWorldData {
-  getCachedWorld(): {
-    queueForPacking(chunk: unknown): void
-  }
-}
-
-export interface WorldProviderLike {
-  ifWorldLoaded(callback: (worldData: IWorldData) => void): void
-  closeWorld(): void
-  initWorld(world: unknown): void
-}
-
-export type ChunkLike = unknown
-
-export interface LevelChunkSourceLike {
-  getChunk(x: number, z: number, unused: null, load: false): ChunkLike | null
-}
-
-/** Minimal stand-in for the mineflayer-backed world accessed through IPlayerContext.world(). */
-export interface LevelLike {
-  getChunkSource(): LevelChunkSourceLike
-  getChunk(x: number, z: number): ChunkLike
-}
-
-export interface PlayerContextLike {
-  world(): LevelLike
-}
-
-/** Minimal stand-in for IBaritone until Task 18 replaces it with the real interface. */
-export interface IBaritoneLike {
-  bsi: unknown
-  getPlayerContext(): PlayerContextLike
-  getWorldProvider(): WorldProviderLike
-  settings(): Settings
-}
-
-// Stand-in for CachedChunk.BLOCKS_TO_KEEP_TRACK_OF until Task 7 lands; Task 18 replaces this
-// check with CachedChunk.BLOCKS_TO_KEEP_TRACK_OF.has(block) using the real BlockDef singletons.
-// Names are the lowercase registry names of the exact blocks in upstream CachedChunk.java.
-const TRACKED_BLOCK_NAMES: ReadonlySet<string> = new Set([
-  'ender_chest',
-  'furnace',
-  'chest',
-  'trapped_chest',
-  'end_portal',
-  'end_portal_frame',
-  'spawner',
-  'barrier',
-  'observer',
-  'white_shulker_box',
-  'orange_shulker_box',
-  'magenta_shulker_box',
-  'light_blue_shulker_box',
-  'yellow_shulker_box',
-  'lime_shulker_box',
-  'pink_shulker_box',
-  'gray_shulker_box',
-  'light_gray_shulker_box',
-  'cyan_shulker_box',
-  'purple_shulker_box',
-  'blue_shulker_box',
-  'brown_shulker_box',
-  'green_shulker_box',
-  'red_shulker_box',
-  'black_shulker_box',
-  'nether_portal',
-  'hopper',
-  'beacon',
-  'brewing_stand',
-  'creeper_head',
-  'creeper_wall_head',
-  'dragon_head',
-  'dragon_wall_head',
-  'player_head',
-  'player_wall_head',
-  'zombie_head',
-  'zombie_wall_head',
-  'skeleton_skull',
-  'skeleton_wall_skull',
-  'wither_skeleton_skull',
-  'wither_skeleton_wall_skull',
-  'enchanting_table',
-  'anvil',
-  'white_bed',
-  'orange_bed',
-  'magenta_bed',
-  'light_blue_bed',
-  'yellow_bed',
-  'lime_bed',
-  'pink_bed',
-  'gray_bed',
-  'light_gray_bed',
-  'cyan_bed',
-  'purple_bed',
-  'blue_bed',
-  'brown_bed',
-  'green_bed',
-  'red_bed',
-  'black_bed',
-  'dragon_egg',
-  'jukebox',
-  'end_gateway',
-  'cobweb',
-  'nether_wart',
-  'ladder',
-  'vine'
-])
 
 /**
  * @author Brady
  * @since 7/31/2018
  */
 export class GameEventHandler implements IEventBus {
-  private readonly baritone: IBaritoneLike
+  private readonly baritone: IBaritone
 
   private readonly listeners: IGameEventListener[] = []
 
-  constructor(baritone: IBaritoneLike) {
+  constructor(baritone: IBaritone) {
     this.baritone = baritone
   }
 
   onTick(event: TickEvent): void {
     if (event.getType() === TickType.IN) {
-      // Task 18 wires the real IBaritone here:
-      // try { baritone.bsi = new BlockStateInterface(baritone.getPlayerContext(), true) }
-      // catch (ex) { ex.printStackTrace(); baritone.bsi = null }
+      try {
+        const ctx = this.baritone.getPlayerContext()
+        const world = ctx.world()
+        this.baritone.bsi = new BlockStateInterface(world, ctx.worldData(), {
+          useTheRealWorld: !this.baritone.settings().pathThroughCachedOnly.value,
+          worldBorder: world.getWorldBorder?.()
+        })
+      } catch (ex) {
+        console.error(ex)
+        this.baritone.bsi = null
+      }
     } else {
       this.baritone.bsi = null
     }
@@ -169,11 +73,16 @@ export class GameEventHandler implements IEventBus {
     this.dispatch((listener) => listener.onSendChatMessage?.(event))
   }
 
-  onChunkEvent(event: ChunkEvent): void {
+  /**
+   * @param chunkSnapshot pre-captured snapshot for post-populate/unload events, so the
+   *   mineflayer chunk adapter can capture the column once and share it with the path worker.
+   *   When omitted the world is read directly (upstream world.getChunk).
+   */
+  onChunkEvent(event: ChunkEvent, chunkSnapshot?: ChunkSnapshot | null): void {
     const state = event.getState()
     const type = event.getType()
 
-    const world = this.baritone.getPlayerContext().world()
+    const world = this.baritone.getPlayerContext().world() as unknown as LevelChunkAccess
 
     // Whenever the server sends us to another dimension, chunks are unloaded
     // technically after the new world has been loaded, so we perform a check
@@ -185,8 +94,10 @@ export class GameEventHandler implements IEventBus {
 
     if (event.isPostPopulate() || isPreUnload) {
       this.baritone.getWorldProvider().ifWorldLoaded((worldData) => {
-        const chunk = world.getChunk(event.getX(), event.getZ())
-        worldData.getCachedWorld().queueForPacking(chunk)
+        const chunk = chunkSnapshot ?? world.getChunk(event.getX(), event.getZ())
+        if (chunk !== null) {
+          worldData.getCachedWorld().queueForPacking(chunk)
+        }
       })
     }
 
@@ -199,13 +110,16 @@ export class GameEventHandler implements IEventBus {
         .getBlocks()
         .map((pair) => pair.second())
         .map((blockState) => blockState.getBlock())
-        .some((block) => TRACKED_BLOCK_NAMES.has(block.name))
+        .some((block) => CachedChunk.BLOCKS_TO_KEEP_TRACK_OF.has(block))
 
       if (keepingTrackOf) {
         this.baritone.getWorldProvider().ifWorldLoaded((worldData) => {
-          const world = this.baritone.getPlayerContext().world()
+          const world = this.baritone.getPlayerContext().world() as unknown as LevelChunkAccess
           const pos = event.getChunkPos()
-          worldData.getCachedWorld().queueForPacking(world.getChunk(pos.x, pos.z))
+          const chunk = world.getChunk(pos.x, pos.z)
+          if (chunk !== null) {
+            worldData.getCachedWorld().queueForPacking(chunk)
+          }
         })
       }
     }
@@ -214,11 +128,11 @@ export class GameEventHandler implements IEventBus {
   }
 
   onWorldEvent(event: WorldEvent): void {
-    const cache = this.baritone.getWorldProvider()
+    const cache = this.baritone.getWorldProvider() as WorldProvider
 
     if (event.getState() === EventState.POST) {
       cache.closeWorld()
-      const world = event.getWorld()
+      const world = event.getWorld() as InitWorldOptions | null | undefined
       if (world !== null && world !== undefined) {
         cache.initWorld(world)
       }

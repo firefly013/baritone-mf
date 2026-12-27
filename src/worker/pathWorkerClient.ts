@@ -40,6 +40,8 @@ export interface PathWorkerClientInit {
 
 export interface PathSearchRequest {
   start: { x: number; y: number; z: number }
+  /** Upstream createPathfinder realStart (player feet within 1 block at start Y); defaults to start. */
+  realStart?: { x: number; y: number; z: number }
   goal: Goal
   context: CalculationContextSnapshot
   previousPath: { x: number; y: number; z: number }[] | null
@@ -204,6 +206,9 @@ export class PathWorkerClient {
         type: 'search',
         id,
         start: [request.start.x, request.start.y, request.start.z],
+        ...(request.realStart === undefined
+          ? {}
+          : { realStart: [request.realStart.x, request.realStart.y, request.realStart.z] as BlockCoord }),
         goal: goalJSON,
         context: request.context,
         previousPath: request.previousPath === null

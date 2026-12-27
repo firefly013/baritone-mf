@@ -37,6 +37,7 @@ import { Rotation } from '../../src/api/utils/Rotation'
 import { BlockOptionalMeta } from '../../src/api/utils/BlockOptionalMeta'
 import { Blocks } from '../../src/utils/BlockState'
 import { SettingsUtil, SETTINGS_DEFAULT_NAME } from '../../src/api/utils/SettingsUtil'
+import type { BlockStateInterface } from '../../src/utils/BlockStateInterface'
 
 class FakePlayerContext extends IPlayerContext {
   constructor (private readonly feet: BetterBlockPos) {
@@ -205,6 +206,7 @@ class FakeControlManager implements IPathingControlManager {
 }
 
 class FakeHost implements IBaritoneCommandHost {
+  bsi: BlockStateInterface | null = null
   readonly settingsState = new Settings()
   readonly playerContext = new FakePlayerContext(new BetterBlockPos(10, 64, -3))
   readonly pathingBehavior = new FakePathingBehavior()

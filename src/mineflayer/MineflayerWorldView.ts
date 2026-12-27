@@ -84,8 +84,9 @@ export class MineflayerWorldView implements WorldLike {
     }
   }
 
-  // LevelLike shape used by GameEventHandler's chunk event handling (Task 2 stand-in / Task 18).
-  // getChunk returns a ChunkSnapshot so CachedWorld.queueForPacking receives the shape it expects.
+  // LevelChunkAccess shape used by GameEventHandler's chunk event handling (upstream
+  // Level#getChunkSource/getChunk). getChunk returns a ChunkSnapshot so CachedWorld.queueForPacking
+  // receives the shape it expects.
   getChunkSource (): { getChunk(x: number, z: number, unused: null, load: false): ChunkSnapshot | null } {
     return {
       getChunk: (x: number, z: number) => this.getChunk(x, z)

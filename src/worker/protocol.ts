@@ -49,6 +49,12 @@ export interface SearchRequestMessage {
   type: 'search'
   id: number
   start: BlockCoord
+  /**
+   * Upstream PathingBehavior#createPathfinder uses player feet as realStart when feet and start
+   * share Y and are within 1 block horizontally (Path's PR #4519 zero-length start node).
+   * Optional; defaults to start.
+   */
+  realStart?: BlockCoord
   goal: GoalJSON
   context: CalculationContextSnapshot
   previousPath: BlockCoord[] | null

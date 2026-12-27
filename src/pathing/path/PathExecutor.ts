@@ -18,7 +18,7 @@ import { Movement } from '../movement/Movement'
 import { MovementHelper } from '../movement/MovementHelper'
 import { MovementState } from '../movement/MovementState'
 import type { CalculationContext } from '../movement/CalculationContext'
-import type { AbstractNodeCostSearch } from '../calc/AbstractNodeCostSearch'
+import type { IPathFinder } from '../../api/pathing/calc/IPathFinder'
 import { MovementAscend } from '../movement/movements/MovementAscend'
 import { MovementDescend } from '../movement/movements/MovementDescend'
 import { MovementDiagonal } from '../movement/movements/MovementDiagonal'
@@ -30,12 +30,21 @@ import { SplicedPath } from './SplicedPath'
 import { CutoffPath } from './CutoffPath'
 
 /**
- * Minimal surface PathExecutor needs from PathingBehavior (Task 18 provides the full implementation).
+ * The in-progress search surface PathingBehavior exposes: upstream AbstractNodeCostSearch on the
+ * main thread, WorkerSearch (the path worker adapter) in this port.
+ */
+export interface InProgressSearch extends IPathFinder {
+  getStart(): BetterBlockPos
+  cancel(): void
+}
+
+/**
+ * Minimal surface PathExecutor needs from PathingBehavior.
  */
 export interface PathingBehaviorLike {
   readonly baritone: IBaritone
   readonly ctx: IPlayerContext
-  getInProgress(): AbstractNodeCostSearch | null
+  getInProgress(): InProgressSearch | null
   secretInternalGetCalculationContext(): CalculationContext
 }
 
