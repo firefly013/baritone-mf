@@ -13,7 +13,7 @@ import type { IWorldScanner, ChunkPos } from '../api/cache/IWorldScanner'
 import type { IPlayerContext } from '../api/utils/IPlayerContext'
 import type { BlockOptionalMetaLookup } from '../api/utils/BlockOptionalMetaLookup'
 import type { WorldLike } from '../api/utils/WorldLike'
-import { repackLoadedChunks } from './worldScannerHelpers'
+import { isLoadedChunkEmpty, repackLoadedChunks } from './worldScannerHelpers'
 
 const DEFAULT_REPACK_RANGE = 40
 
@@ -77,6 +77,9 @@ export class WorldScanner implements IWorldScanner {
             continue
           }
           allUnloaded = false
+          if (isLoadedChunkEmpty(world, chunkX, chunkZ)) {
+            continue
+          }
           if (scanChunkInto(
             world,
             chunkX << 4,
@@ -118,7 +121,7 @@ export class WorldScanner implements IWorldScanner {
     const feet = ctx.playerFeet()
     const playerY = feet.y - minY
 
-    if (!world.hasChunk(pos.x, pos.z)) {
+    if (!world.hasChunk(pos.x, pos.z) || isLoadedChunkEmpty(world, pos.x, pos.z)) {
       return []
     }
 

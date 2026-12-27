@@ -23,10 +23,10 @@ import { BlockOptionalMetaLookup } from '../api/utils/BlockOptionalMetaLookup'
 import { GoalBlock } from '../api/pathing/goals/GoalBlock'
 import { GoalComposite } from '../api/pathing/goals/GoalComposite'
 import { GoalGetToBlock } from '../api/pathing/goals/GoalGetToBlock'
-import { GoalRunAway } from '../api/pathing/goals/GoalRunAway'
+import { GoalRunAwayNoGoal } from '../api/pathing/goals/GoalRunAwayNoGoal'
 import { GoalTwoBlocks } from '../api/pathing/goals/GoalTwoBlocks'
 import { Input } from '../api/utils/input/Input'
-import { searchWorld } from './WorldSearch'
+import { MineProcess } from './MineProcess'
 import type { BlockPos } from '../api/utils/BlockPos'
 import type { BlockDef, BlockState } from '../utils/BlockState'
 import type { Goal } from '../api/pathing/goals/Goal'
@@ -79,9 +79,10 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
     if (locations.length === 0) {
       if (this.baritone.settings().exploreForBlocks.value && !calcFailed) {
         const start = this.start ?? this.ctx.playerFeet()
-        const runaway = new GoalRunAway(1, start)
-        runaway.isInGoal = () => false
-        runaway.heuristic = () => Number.NEGATIVE_INFINITY
+        // Upstream anonymous GoalRunAway(1, start) with isInGoal=false and no-arg heuristic()
+        // = -infinity. Heap heuristic(x,y,z) must stay GoalRunAway's real distance heuristic;
+        // GoalRunAwayNoGoal is the named, worker-serializable equivalent.
+        const runaway = new GoalRunAwayNoGoal(1, start)
         return new PathingCommand(runaway, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH)
       }
       this.logDirect('No known locations of ' + gettingTo + ', canceling GetToBlock')
@@ -193,7 +194,7 @@ export class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBl
       return // cancelled before the executor got to us
     }
     const blacklistSnapshot = [...(this.blacklist ?? [])]
-    const positions = searchWorld(context, new BlockOptionalMetaLookup(target), 64, known, blacklistSnapshot, [])
+    const positions = MineProcess.searchWorld(context, new BlockOptionalMetaLookup(target), 64, known, blacklistSnapshot, [])
     if (this.gettingTo !== target) {
       return // we're getting to something else now (or nothing), this answer is for the old one
     }

@@ -334,3 +334,19 @@ describe('WorldScanner', () => {
     expect(queued.map(s => [s.chunkX, s.chunkZ])).toEqual([[0, 0], [2, 0]])
   })
 })
+
+describe('WorldScanner empty-chunk semantics', () => {
+  it('skips loaded all-air chunks like LevelChunk#isEmpty even when filtering air', () => {
+    const world = new ScannerWorld()
+      .loadChunk(0, 0)
+      .set(5, 5, 5, STONE)
+      .loadChunk(1, 0)
+    const { ctx } = makeContext(world, new BetterBlockPos(2, 5, 2))
+    const air = new BlockOptionalMetaLookup(new BlockOptionalMeta('air'))
+    // non-empty chunk: air blocks are found
+    expect(WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 0, z: 0 }, 1, 10)).toHaveLength(1)
+    // all-air chunk: upstream LevelChunk#isEmpty() skips it entirely
+    expect(WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 1, z: 0 }, 1, 10)).toEqual([])
+    expect(WorldScanner.INSTANCE.scanChunkRadius(ctx, air, 5, -1, 0)).toHaveLength(1)
+  })
+})

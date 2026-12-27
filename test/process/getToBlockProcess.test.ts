@@ -12,7 +12,8 @@ import { PathingCommandType } from '../../src/api/process/PathingCommandType'
 import { GoalBlock } from '../../src/api/pathing/goals/GoalBlock'
 import { GoalComposite } from '../../src/api/pathing/goals/GoalComposite'
 import { GoalGetToBlock } from '../../src/api/pathing/goals/GoalGetToBlock'
-import { GoalRunAway } from '../../src/api/pathing/goals/GoalRunAway'
+import { GoalRunAwayNoGoal } from '../../src/api/pathing/goals/GoalRunAwayNoGoal'
+import { goalFromJSON } from '../../src/api/pathing/goals/goalSupport'
 import { GoalTwoBlocks } from '../../src/api/pathing/goals/GoalTwoBlocks'
 import { BlockState } from '../../src/utils/BlockState'
 import { IWorldData } from '../../src/api/cache/IWorldData'
@@ -154,7 +155,7 @@ describe('GetToBlockProcess', () => {
     expect(goals[0]!.isInGoal(10, 5, 10)).toBe(false)
   })
 
-  it('explores with an anonymous GoalRunAway when no locations are known', () => {
+  it('explores with a serializable GoalRunAwayNoGoal when no locations are known', () => {
     const world = new LoadedChunkWorld().loadChunk(0, 0)
     const { process } = setup({ world })
     process.getToBlock(new BlockOptionalMeta('stone'))
@@ -163,9 +164,18 @@ describe('GetToBlockProcess', () => {
     )
     const cmd = process.onTick(false, true)!
     expect(cmd.commandType).toBe(PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH)
-    expect(cmd.goal).toBeInstanceOf(GoalRunAway)
+    expect(cmd.goal).toBeInstanceOf(GoalRunAwayNoGoal)
     expect(cmd.goal!.isInGoal(0, 5, 0)).toBe(false)
-    expect(cmd.goal!.heuristic(0, 5, 0)).toBe(Number.NEGATIVE_INFINITY)
+    expect(cmd.goal!.heuristicAtGoal?.()).toBe(Number.NEGATIVE_INFINITY)
+    // the 3-arg heap heuristic stays the real distance heuristic so worker A* can make progress
+    expect(Number.isFinite(cmd.goal!.heuristic(10, 5, 0))).toBe(true)
+    expect(cmd.goal!.heuristic(10, 5, 0)).toBeLessThan(0)
+    // survives the worker JSON codec with overrides intact
+    const restored = goalFromJSON(cmd.goal!.toJSON())!
+    expect(restored).toBeInstanceOf(GoalRunAwayNoGoal)
+    expect(restored.isInGoal(0, 5, 0)).toBe(false)
+    expect(restored.heuristicAtGoal?.()).toBe(Number.NEGATIVE_INFINITY)
+    expect(restored.heuristic(10, 5, 0)).toBe(cmd.goal!.heuristic(10, 5, 0))
     expect(process.isActive()).toBe(true)
   })
 

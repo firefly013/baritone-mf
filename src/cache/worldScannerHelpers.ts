@@ -55,6 +55,14 @@ export function captureLoadedChunk (world: WorldLike, chunkX: number, chunkZ: nu
   return { chunkX, chunkZ, minY, height, states }
 }
 
+/**
+ * Mirrors LevelChunk#isEmpty() for a loaded chunk (every block state is air).
+ */
+export function isLoadedChunkEmpty (world: WorldLike, chunkX: number, chunkZ: number): boolean {
+  const snapshot = captureLoadedChunk(world, chunkX, chunkZ)
+  return snapshot === null || isChunkSnapshotEmpty(snapshot)
+}
+
 export function repackLoadedChunks (ctx: IPlayerContext, range: number): number {
   const world = ctx.world()
   const cachedWorld = ctx.worldData().getCachedWorld()
