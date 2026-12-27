@@ -27,6 +27,7 @@ export class PackerClient {
   private readonly createWorker: (dimension: DimensionInfo) => PackerWorkerLike
   private readonly settings: Settings | undefined
   private worker: PackerWorkerLike | null = null
+  private terminated = false
   private nextId = 1
   private readonly pending = new Map<number, {
     resolve: (message: CacheChunkMessage) => void
@@ -82,6 +83,9 @@ export class PackerClient {
   }
 
   pack (snapshot: ChunkSnapshot): Promise<CacheChunkMessage> {
+    if (this.terminated) {
+      return Promise.reject(new Error('packer client terminated'))
+    }
     const worker = this.ensureWorker()
     const id = this.nextId++
     return new Promise<CacheChunkMessage>((resolve, reject) => {
@@ -96,6 +100,7 @@ export class PackerClient {
   }
 
   async terminate (): Promise<void> {
+    this.terminated = true
     const worker = this.worker
     this.worker = null
     if (worker !== null) {

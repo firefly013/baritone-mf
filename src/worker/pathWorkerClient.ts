@@ -6,12 +6,19 @@
 // through the per-request SharedArrayBuffer flag (the worker polls it inside the A* loop
 // with Atomics.load); world updates posted during a search are processed by the worker
 // only after the search returns (snapshot semantics).
+//
+// World scans run on a dedicated scan worker thread (same worker entry, lazy-created on the first
+// scan with replayed world/cache state) so a long synchronous A* search in the path worker can
+// never block or delay a scan.
 
 import { Worker } from 'node:worker_threads'
 import { resolveWorkerEntry } from './resolve'
+import { BlockPos } from '../api/utils/BlockPos'
 import type { Goal } from '../api/pathing/goals/Goal'
 import type { DimensionInfo } from '../cache/DimensionInfo'
 import type { ChunkSnapshot } from '../utils/WorldView'
+import type { BlockOptionalMetaLookup } from '../api/utils/BlockOptionalMetaLookup'
+import { serializeScanFilter } from './scanFilter'
 import type {
   AvoidanceSnapshot,
   BlockCoord,
@@ -19,6 +26,8 @@ import type {
   CacheChunkMessage,
   PathStepDescriptor,
   PathWorkerInitData,
+  ScanFilterEntry,
+  ScanRequestMessage,
   SearchRequestMessage,
   WorkerToMainMessage
 } from './protocol'
@@ -37,6 +46,8 @@ export interface PathWorkerClientInit {
   dimension: DimensionInfo
   workerSetupModule?: string
   createWorker?: (data: PathWorkerInitData) => PathWorkerLike
+  /** Injectable worker factory for the dedicated scan thread (defaults to pathWorker entry). */
+  createScanWorker?: (data: PathWorkerInitData) => PathWorkerLike
 }
 
 export interface PathSearchRequest {
@@ -50,6 +61,30 @@ export interface PathSearchRequest {
   failureTimeoutMS: number
   /** Main-thread avoidance inputs for Favoring (spawners + entities). */
   avoidance?: AvoidanceSnapshot
+}
+
+export interface ScanPositionLike {
+  x: number
+  y: number
+  z: number
+}
+
+/** Main-thread world scan request (filter may be a lookup or its serialized descriptor). */
+export interface PathScanRequest {
+  filter: BlockOptionalMetaLookup | readonly ScanFilterEntry[]
+  max: number
+  alreadyKnown: readonly ScanPositionLike[]
+  blacklist: readonly ScanPositionLike[]
+  dropped: readonly ScanPositionLike[]
+  context: CalculationContextSnapshot
+  /** Constant breakCostMultiplierAt override (GetToBlockCalculationContext = 1). */
+  breakCostMultiplier?: number
+}
+
+export interface PathScanOutcome {
+  locations: BlockPos[]
+  /** Dropped positions still valid after upstream prune mutation. */
+  dropped: BlockPos[]
 }
 
 export interface SearchProgress {
@@ -83,15 +118,38 @@ function defaultCreateWorker (data: PathWorkerInitData): PathWorkerLike {
   }) as unknown as PathWorkerLike
 }
 
+interface ReplayChunk {
+  chunkX: number
+  chunkZ: number
+  minY: number
+  height: number
+  states: Uint16Array
+  copied: boolean
+}
+
+function toCoord (pos: ScanPositionLike): BlockCoord {
+  return [pos.x, pos.y, pos.z]
+}
+
 export class PathWorkerClient {
   private readonly minY: number
   private readonly height: number
   private readonly dimension: DimensionInfo
   private readonly workerSetupModule: string | undefined
   private readonly createWorker: (data: PathWorkerInitData) => PathWorkerLike
+  private readonly createScanWorker: (data: PathWorkerInitData) => PathWorkerLike
   private worker: PathWorkerLike | null = null
+  private scanWorker: PathWorkerLike | null = null
   private nextId = 1
+  private nextScanId = 1
   private active: ActiveSearch | null = null
+  private readonly pendingScans = new Map<number, {
+    resolve: (outcome: PathScanOutcome) => void
+    reject: (error: Error) => void
+  }>()
+  /** Replay state for the lazily created scan worker (kept in sync with world updates). */
+  private readonly replayChunks = new Map<string, ReplayChunk>()
+  private readonly replayCacheChunks = new Map<string, CacheChunkMessage>()
 
   constructor (init: PathWorkerClientInit) {
     this.minY = init.minY
@@ -99,18 +157,23 @@ export class PathWorkerClient {
     this.dimension = init.dimension
     this.workerSetupModule = init.workerSetupModule
     this.createWorker = init.createWorker ?? defaultCreateWorker
+    this.createScanWorker = init.createScanWorker ?? init.createWorker ?? defaultCreateWorker
+  }
+
+  private initData (): PathWorkerInitData {
+    return {
+      minY: this.minY,
+      height: this.height,
+      dimension: this.dimension,
+      ...(this.workerSetupModule === undefined ? {} : { workerSetupModule: this.workerSetupModule })
+    }
   }
 
   private ensureWorker (): PathWorkerLike {
     if (this.worker !== null) {
       return this.worker
     }
-    const data: PathWorkerInitData = {
-      minY: this.minY,
-      height: this.height,
-      dimension: this.dimension,
-      ...(this.workerSetupModule === undefined ? {} : { workerSetupModule: this.workerSetupModule })
-    }
+    const data = this.initData()
     const worker = this.createWorker(data)
     worker.on('message', (raw: unknown) => {
       this.handleMessage(raw as WorkerToMainMessage)
@@ -134,6 +197,9 @@ export class PathWorkerClient {
   }
 
   private handleMessage (message: WorkerToMainMessage): void {
+    if (message.type !== 'progress' && message.type !== 'result') {
+      return
+    }
     const active = this.active
     if (active === null || message.id !== active.id) {
       return
@@ -153,6 +219,72 @@ export class PathWorkerClient {
     active.resolve(outcome)
   }
 
+  private handleScanMessage (message: WorkerToMainMessage): void {
+    if (message.type !== 'scanResult' && message.type !== 'scanError') {
+      return
+    }
+    const entry = this.pendingScans.get(message.id)
+    if (entry === undefined) {
+      return
+    }
+    this.pendingScans.delete(message.id)
+    if (message.type === 'scanError') {
+      entry.reject(new Error(message.error))
+      return
+    }
+    entry.resolve({
+      locations: message.locations.map(([x, y, z]) => new BlockPos(x, y, z)),
+      dropped: message.dropped.map(([x, y, z]) => new BlockPos(x, y, z))
+    })
+  }
+
+  private failPendingScans (error: Error): void {
+    for (const entry of this.pendingScans.values()) {
+      entry.reject(error)
+    }
+    this.pendingScans.clear()
+  }
+
+  private ensureScanWorker (): PathWorkerLike {
+    if (this.scanWorker !== null) {
+      return this.scanWorker
+    }
+    const worker = this.createScanWorker(this.initData())
+    worker.on('message', (raw: unknown) => {
+      this.handleScanMessage(raw as WorkerToMainMessage)
+    })
+    worker.on('error', (error: Error) => {
+      if (this.scanWorker === worker) {
+        this.scanWorker = null
+        this.failPendingScans(error)
+      }
+    })
+    worker.on('exit', (code: number) => {
+      if (this.scanWorker === worker) {
+        this.scanWorker = null
+        if (this.pendingScans.size > 0) {
+          this.failPendingScans(new Error(`scan worker exited with code ${code}`))
+        }
+      }
+    })
+    this.scanWorker = worker
+    // Replay the current world mirror so a lazily created scan worker matches the path worker.
+    for (const chunk of this.replayChunks.values()) {
+      worker.postMessage({
+        type: 'chunkLoad',
+        chunkX: chunk.chunkX,
+        chunkZ: chunk.chunkZ,
+        minY: chunk.minY,
+        height: chunk.height,
+        states: chunk.states
+      })
+    }
+    for (const cacheChunk of this.replayCacheChunks.values()) {
+      worker.postMessage(cacheChunk)
+    }
+    return worker
+  }
+
   private failActive (error: Error): void {
     const active = this.active
     if (active === null) {
@@ -163,26 +295,90 @@ export class PathWorkerClient {
   }
 
   chunkLoad (snapshot: ChunkSnapshot): void {
-    this.ensureWorker().postMessage({
-      type: 'chunkLoad',
+    const message = {
+      type: 'chunkLoad' as const,
       chunkX: snapshot.chunkX,
       chunkZ: snapshot.chunkZ,
       minY: snapshot.minY,
       height: snapshot.height,
       states: snapshot.states
+    }
+    this.ensureWorker().postMessage(message)
+    const key = `${snapshot.chunkX},${snapshot.chunkZ}`
+    this.replayChunks.set(key, {
+      chunkX: snapshot.chunkX,
+      chunkZ: snapshot.chunkZ,
+      minY: snapshot.minY,
+      height: snapshot.height,
+      states: snapshot.states,
+      copied: false
     })
+    this.scanWorker?.postMessage(message)
   }
 
   chunkUnload (chunkX: number, chunkZ: number): void {
-    this.ensureWorker().postMessage({ type: 'chunkUnload', chunkX, chunkZ })
+    const message = { type: 'chunkUnload' as const, chunkX, chunkZ }
+    this.ensureWorker().postMessage(message)
+    this.replayChunks.delete(`${chunkX},${chunkZ}`)
+    this.scanWorker?.postMessage(message)
   }
 
   blockUpdate (x: number, y: number, z: number, stateId: number): void {
-    this.ensureWorker().postMessage({ type: 'blockUpdate', x, y, z, stateId })
+    const message = { type: 'blockUpdate' as const, x, y, z, stateId }
+    this.ensureWorker().postMessage(message)
+    const chunk = this.replayChunks.get(`${x >> 4},${z >> 4}`)
+    if (chunk !== undefined) {
+      const ly = y - chunk.minY
+      if (ly >= 0 && ly < chunk.height) {
+        if (!chunk.copied) {
+          chunk.states = new Uint16Array(chunk.states)
+          chunk.copied = true
+        }
+        chunk.states[(ly * 256) + ((z & 15) * 16) + (x & 15)] = stateId
+      }
+    }
+    this.scanWorker?.postMessage(message)
   }
 
   cacheChunk (message: CacheChunkMessage): void {
     this.ensureWorker().postMessage(message)
+    this.replayCacheChunks.set(`${message.x},${message.z}`, message)
+    this.scanWorker?.postMessage(message)
+  }
+
+  /**
+   * Run a world scan on the dedicated scan worker thread. Nothing is sent to the A* worker, so a
+   * long synchronous path search cannot block or delay the scan.
+   */
+  async scan (request: PathScanRequest): Promise<PathScanOutcome> {
+    const filter: ScanFilterEntry[] = Array.isArray(request.filter)
+      ? request.filter.map(entry => ({ block: entry.block, stateIds: [...entry.stateIds] }))
+      : serializeScanFilter(request.filter as BlockOptionalMetaLookup)
+    const worker = this.ensureScanWorker()
+    const id = this.nextScanId++
+    const message: ScanRequestMessage = {
+      type: 'scan',
+      id,
+      filter,
+      max: request.max,
+      alreadyKnown: request.alreadyKnown.map(toCoord),
+      blacklist: request.blacklist.map(toCoord),
+      dropped: request.dropped.map(toCoord),
+      context: request.context,
+      dimension: this.dimension,
+      ...(request.breakCostMultiplier === undefined
+        ? {}
+        : { breakCostMultiplier: request.breakCostMultiplier })
+    }
+    return await new Promise<PathScanOutcome>((resolve, reject) => {
+      this.pendingScans.set(id, { resolve, reject })
+      try {
+        worker.postMessage(message)
+      } catch (err) {
+        this.pendingScans.delete(id)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
   }
 
   async search (request: PathSearchRequest, handlers: PathSearchHandlers = {}): Promise<SearchOutcome> {
@@ -245,10 +441,18 @@ export class PathWorkerClient {
 
   async terminate (): Promise<void> {
     const worker = this.worker
+    const scanWorker = this.scanWorker
     this.worker = null
+    this.scanWorker = null
     this.failActive(new Error('path worker client terminated'))
+    this.failPendingScans(new Error('path worker client terminated'))
+    this.replayChunks.clear()
+    this.replayCacheChunks.clear()
     if (worker !== null) {
       await worker.terminate()
+    }
+    if (scanWorker !== null) {
+      await scanWorker.terminate()
     }
   }
 }

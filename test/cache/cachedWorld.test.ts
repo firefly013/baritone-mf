@@ -7,12 +7,21 @@ import { BlockPos } from '../../src/api/utils/BlockPos'
 import { Settings } from '../../src/api/Settings'
 import { BlockState } from '../../src/utils/BlockState'
 import type { ChunkSnapshot } from '../../src/utils/WorldView'
-import { CachedWorld } from '../../src/cache/CachedWorld'
+import { CachedWorld, type CachedWorldPacker } from '../../src/cache/CachedWorld'
+import { InlineChunkPacker } from '../../src/worker/inlinePacker'
+import { ChunkPacker } from '../../src/cache/ChunkPacker'
+import { chunkToCacheMessage } from '../../src/worker/cacheSerialize'
+import type { CacheChunkMessage } from '../../src/worker/protocol'
+import type { CachedChunk } from '../../src/cache/CachedChunk'
 import { WorldProvider } from '../../src/cache/WorldProvider'
 import { WorldData } from '../../src/cache/WorldData'
 import { OVERWORLD, worldHeight } from '../../src/cache/DimensionInfo'
 
 const AIR = BlockState.fromName('air')
+
+function syncWorld (dir: string, settings?: Settings): CachedWorld {
+  return new CachedWorld(dir, OVERWORLD, settings, { packer: new InlineChunkPacker(OVERWORLD, settings) })
+}
 const tmpDirs: string[] = []
 
 function tempDir (): string {
@@ -49,7 +58,7 @@ function findPos (positions: BlockPos[], x: number, y: number, z: number): boole
 
 describe('CachedWorld', () => {
   it('packs queued chunks synchronously and finds tracked blocks', () => {
-    const world = new CachedWorld(tempDir(), OVERWORLD)
+    const world = syncWorld(tempDir())
     const chunk0 = snapshotOf(0, 0)
     setBlock(chunk0, 5, 64, 6, BlockState.fromName('chest'))
     setBlock(chunk0, 1, 64, 1, BlockState.fromName('stone'))
@@ -79,14 +88,14 @@ describe('CachedWorld', () => {
 
   it('saves regions to disk and loads them back on demand', () => {
     const dir = tempDir()
-    const world = new CachedWorld(dir, OVERWORLD)
+    const world = syncWorld(dir)
     const snapshot = snapshotOf(0, 0)
     setBlock(snapshot, 5, 64, 6, BlockState.fromName('chest'))
     world.queueForPacking(snapshot)
     world.save()
     expect(readdirSync(dir)).toEqual(['r.0.0.bcr'])
 
-    const reopened = new CachedWorld(dir, OVERWORLD)
+    const reopened = syncWorld(dir)
     expect(reopened.getRegion(0, 0)).toBeNull()
     expect(reopened.getLocationsOf('chest', 64, 0, 0, 0)).toEqual([new BlockPos(5, 64, 6)])
     expect(reopened.getRegion(0, 0)).not.toBeNull()
@@ -97,7 +106,7 @@ describe('CachedWorld', () => {
   it('passes its Settings to ChunkPacker', () => {
     const settings = new Settings()
     settings.allowWalkOnMagmaBlocks.value = true
-    const world = new CachedWorld(tempDir(), OVERWORLD, settings)
+    const world = syncWorld(tempDir(), settings)
     const snapshot = snapshotOf(0, 0)
     setBlock(snapshot, 5, 64, 6, BlockState.fromName('magma_block'))
     setBlock(snapshot, 5, 65, 6, BlockState.fromName('stone'))
@@ -109,7 +118,7 @@ describe('CachedWorld', () => {
     const settings = new Settings()
     settings.chunkCaching.value = false
     const dir = tempDir()
-    const world = new CachedWorld(dir, OVERWORLD, settings)
+    const world = syncWorld(dir, settings)
     const snapshot = snapshotOf(0, 0)
     setBlock(snapshot, 5, 64, 6, BlockState.fromName('chest'))
     world.queueForPacking(snapshot)
@@ -121,7 +130,7 @@ describe('CachedWorld', () => {
   it('prunes regions more than 1024 blocks from the player position on save', () => {
     const settings = new Settings()
     const dir = tempDir()
-    const world = new CachedWorld(dir, OVERWORLD, settings)
+    const world = syncWorld(dir, settings)
     world.setPositionProvider(() => new BlockPos(0, 64, 0))
 
     const near = snapshotOf(0, 0)
@@ -137,14 +146,130 @@ describe('CachedWorld', () => {
     expect(world.getRegion(3, 0)).toBeNull()
   })
 
-  it('reloads all in-memory regions from disk', () => {
+  it('defers cached chunks and listener notifications until the asynchronous packer resolves', async () => {
+    const pending: Array<{ snapshot: ChunkSnapshot; resolve: (message: CacheChunkMessage) => void }> = []
+    const packer: CachedWorldPacker = {
+      pack: snapshot => new Promise<CacheChunkMessage>(resolve => {
+        pending.push({ snapshot, resolve })
+      })
+    }
+    const world = new CachedWorld(tempDir(), OVERWORLD, undefined, { packer })
+    const seen: CachedChunk[] = []
+    world.setChunkListener(chunk => { seen.push(chunk) })
+    const snapshot = snapshotOf(0, 0)
+    setBlock(snapshot, 5, 64, 6, BlockState.fromName('chest'))
+    world.queueForPacking(snapshot)
+
+    expect(pending).toHaveLength(1)
+    expect(world.getCachedChunk(0, 0)).toBeNull()
+    expect(world.isCached(5, 6)).toBe(false)
+    expect(seen).toHaveLength(0)
+    expect(world.hasPendingWork()).toBe(true)
+
+    pending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(snapshot, OVERWORLD)))
+    await world.whenIdle()
+    expect(world.getCachedChunk(0, 0)).not.toBeNull()
+    expect(world.getLocationsOf('chest', 64, 0, 0, 2)).toEqual([new BlockPos(5, 64, 6)])
+    expect(seen).toHaveLength(1)
+    expect(world.hasPendingWork()).toBe(false)
+  })
+
+  it('keeps the newest snapshot for queued chunks and preserves order while a pack is in flight', async () => {
+    const pending: Array<{ snapshot: ChunkSnapshot; resolve: (message: CacheChunkMessage) => void }> = []
+    const packer: CachedWorldPacker = {
+      pack: snapshot => new Promise<CacheChunkMessage>(resolve => {
+        pending.push({ snapshot, resolve })
+      })
+    }
+    const world = new CachedWorld(tempDir(), OVERWORLD, undefined, { packer })
+    const first = snapshotOf(0, 0)
+    setBlock(first, 1, 64, 1, BlockState.fromName('chest'))
+    world.queueForPacking(first)
+    expect(pending).toHaveLength(1)
+
+    // A newer snapshot for the same chunk and a second chunk arrive while the first pack runs.
+    const firstUpdated = snapshotOf(0, 0)
+    setBlock(firstUpdated, 2, 64, 2, BlockState.fromName('chest'))
+    world.queueForPacking(firstUpdated)
+    const second = snapshotOf(1, 0)
+    setBlock(second, 3, 64, 3, BlockState.fromName('chest'))
+    world.queueForPacking(second)
+    const secondNewest = snapshotOf(1, 0)
+    setBlock(secondNewest, 9, 64, 9, BlockState.fromName('chest'))
+    world.queueForPacking(secondNewest)
+    expect(pending).toHaveLength(1)
+
+    pending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(first, OVERWORLD)))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(pending).toHaveLength(2)
+    expect(pending[1]!.snapshot).toBe(firstUpdated)
+    pending[1]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(firstUpdated, OVERWORLD)))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(pending).toHaveLength(3)
+    expect(pending[2]!.snapshot).toBe(secondNewest)
+    pending[2]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(secondNewest, OVERWORLD)))
+    await world.whenIdle()
+    expect(world.getLocationsOf('chest', 64, 0, 0, 2)).toEqual([
+      new BlockPos(2, 64, 2),
+      new BlockPos(25, 64, 9)
+    ])
+  })
+
+  it('drops the oldest queued chunks over chunkPackerQueueMaxSize like upstream', async () => {
+    const settings = new Settings()
+    settings.chunkPackerQueueMaxSize.value = 0
+    const pending: Array<{ snapshot: ChunkSnapshot; resolve: (message: CacheChunkMessage) => void }> = []
+    const packer: CachedWorldPacker = {
+      pack: snapshot => new Promise<CacheChunkMessage>(resolve => {
+        pending.push({ snapshot, resolve })
+      })
+    }
+    const world = new CachedWorld(tempDir(), OVERWORLD, settings, { packer })
+    const first = snapshotOf(0, 0)
+    world.queueForPacking(first)
+    const dropped = snapshotOf(1, 0)
+    const kept = snapshotOf(2, 0)
+    setBlock(kept, 4, 64, 4, BlockState.fromName('chest'))
+    world.queueForPacking(dropped)
+    world.queueForPacking(kept)
+
+    pending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(first, OVERWORLD)))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(pending).toHaveLength(2)
+    expect(pending[1]!.snapshot).toBe(kept)
+    pending[1]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(kept, OVERWORLD)))
+    await world.whenIdle()
+    expect(world.getCachedChunk(1, 0)).toBeNull()
+    expect(world.getCachedChunk(2, 0)).not.toBeNull()
+  })
+
+  it('saves pending chunks once the drain finishes when save() raced with packing', async () => {
     const dir = tempDir()
-    const world = new CachedWorld(dir, OVERWORLD)
+    const pending: Array<{ snapshot: ChunkSnapshot; resolve: (message: CacheChunkMessage) => void }> = []
+    const packer: CachedWorldPacker = {
+      pack: snapshot => new Promise<CacheChunkMessage>(resolve => {
+        pending.push({ snapshot, resolve })
+      })
+    }
+    const world = new CachedWorld(dir, OVERWORLD, undefined, { packer })
     const snapshot = snapshotOf(0, 0)
     setBlock(snapshot, 5, 64, 6, BlockState.fromName('chest'))
     world.queueForPacking(snapshot)
     world.save()
-    const onDisk = new CachedWorld(dir, OVERWORLD)
+    expect(readdirSync(dir)).toEqual([])
+    pending[0]!.resolve(chunkToCacheMessage(ChunkPacker.packChunk(snapshot, OVERWORLD)))
+    await world.whenIdle()
+    expect(readdirSync(dir)).toEqual(['r.0.0.bcr'])
+  })
+
+  it('reloads all in-memory regions from disk', () => {
+    const dir = tempDir()
+    const world = syncWorld(dir)
+    const snapshot = snapshotOf(0, 0)
+    setBlock(snapshot, 5, 64, 6, BlockState.fromName('chest'))
+    world.queueForPacking(snapshot)
+    world.save()
+    const onDisk = syncWorld(dir)
     onDisk.tryLoadFromDisk(0, 0)
     expect(onDisk.getLocationsOf('chest', 64, 0, 0, 0)).toEqual([new BlockPos(5, 64, 6)])
 
@@ -181,6 +306,7 @@ describe('WorldData and WorldProvider', () => {
 
     const snapshot = snapshotOf(0, 0)
     setBlock(snapshot, 5, 64, 6, BlockState.fromName('chest'))
+    ;(world!.getCachedWorld() as CachedWorld).setPacker(new InlineChunkPacker(OVERWORLD))
     world!.getCachedWorld().queueForPacking(snapshot)
     provider.closeWorld()
     expect(provider.getCurrentWorld()).toBeNull()

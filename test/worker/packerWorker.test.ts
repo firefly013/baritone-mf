@@ -92,6 +92,14 @@ describe('PackerClient', () => {
     await client.terminate()
   })
 
+  it('rejects packs after terminate instead of respawning the worker', async () => {
+    const fake = makeFakeWorker()
+    const client = new PackerClient(dim, () => fake.worker)
+    await client.terminate()
+    await expect(client.pack(makeSnapshot())).rejects.toThrow('packer client terminated')
+    expect(fake.posted).toHaveLength(0)
+  })
+
   it('rejects pending packs when the worker exits', async () => {
     const listeners = new Map<string, ((arg: any) => void)[]>()
     const worker: PackerWorkerLike = {

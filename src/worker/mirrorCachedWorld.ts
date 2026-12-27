@@ -14,7 +14,11 @@ import type { IWaypointCollection } from '../api/cache/IWaypointCollection'
 import type { CacheChunkMessage } from './protocol'
 
 export class MirrorCachedRegion implements ICachedRegion {
-  private readonly chunks = new Map<string, CachedChunk>()
+  /** 32x32 chunk grid matching CachedRegion's iteration order for deterministic locations. */
+  private readonly chunks: Array<Array<CachedChunk | null>> = Array.from(
+    { length: 32 },
+    () => new Array<CachedChunk | null>(32).fill(null)
+  )
   private readonly x: number
   private readonly z: number
   private readonly dimension: DimensionInfo
@@ -26,16 +30,14 @@ export class MirrorCachedRegion implements ICachedRegion {
   }
 
   putChunk (message: CacheChunkMessage): void {
-    this.chunks.set(`${message.x},${message.z}`, cacheMessageToChunk(message))
+    this.chunks[message.x & 31]![message.z & 31] = cacheMessageToChunk(message)
   }
 
   /** x and z are region-local (0..511); y is a world y coordinate (as ICachedRegion consumers pass). */
   getBlock (x: number, y: number, z: number): BlockState | null {
     const adjY = y - this.dimension.minY
-    const chunkX = (this.x << 5) + (x >> 4)
-    const chunkZ = (this.z << 5) + (z >> 4)
-    const chunk = this.chunks.get(`${chunkX},${chunkZ}`)
-    if (chunk === undefined) {
+    const chunk = this.chunks[x >> 4]?.[z >> 4] ?? null
+    if (chunk === null) {
       return null
     }
     return chunk.getBlock(x & 15, adjY, z & 15, this.dimension)
@@ -46,17 +48,21 @@ export class MirrorCachedRegion implements ICachedRegion {
   }
 
   isCached (blockX: number, blockZ: number): boolean {
-    const chunkX = (this.x << 5) + (blockX >> 4)
-    const chunkZ = (this.z << 5) + (blockZ >> 4)
-    return this.chunks.has(`${chunkX},${chunkZ}`)
+    return (this.chunks[blockX >> 4]?.[blockZ >> 4] ?? null) !== null
   }
 
   getLocationsOf (block: string): BlockPos[] {
     const res: BlockPos[] = []
-    for (const chunk of this.chunks.values()) {
-      const locs = chunk.getAbsoluteBlocks(block)
-      if (locs !== null) {
-        res.push(...locs)
+    for (let chunkX = 0; chunkX < 32; chunkX++) {
+      for (let chunkZ = 0; chunkZ < 32; chunkZ++) {
+        const chunk = this.chunks[chunkX]![chunkZ]
+        if (chunk === null || chunk === undefined) {
+          continue
+        }
+        const locs = chunk.getAbsoluteBlocks(block)
+        if (locs !== null) {
+          res.push(...locs)
+        }
       }
     }
     return res

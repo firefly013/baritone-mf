@@ -120,9 +120,8 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
   /** Path calculation worker for the current dimension; replaced on world/dimension change. */
   pathWorker: PathWorkerClient | null = null
   /**
-   * Packer worker client for the current dimension. Known limitation: packing still runs
-   * synchronously inside CachedWorld.queueForPacking on the main thread; this client is created,
-   * reset on dimension change and terminated on shutdown but pack() is not yet called.
+   * Packer worker client for the current dimension. Attached to the current CachedWorld via
+   * setPacker(), drained on world change/shutdown and terminated per dimension.
    */
   packerClient: PackerClient | null = null
 
@@ -335,8 +334,9 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
       // Dimension/world change: upstream ticks TickEvent OUT with no world, cancelling all pathing.
       this.pathingBehavior.forceCancel()
     }
-    if (this.cachedWorldListenerTarget !== null) {
-      this.cachedWorldListenerTarget.cache.setChunkListener(null)
+    const oldWorld = this.cachedWorldListenerTarget
+    if (oldWorld !== null) {
+      oldWorld.cache.setChunkListener(null)
       this.cachedWorldListenerTarget = null
     }
     const oldPathWorker = this.pathWorker
@@ -351,8 +351,9 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
     const currentWorld = this.worldProvider.getCurrentWorld()
     if (currentWorld !== null) {
       currentWorld.cache.setPositionProvider(() => this.playerContext.playerFeet())
-      // Every cached chunk produced after this point (fresh packs, tracked-block repacks, repack
-      // commands, disk region loads) is mirrored into the path worker.
+      // All queued chunks (fresh packs, tracked-block repacks, repack commands, disk region loads)
+      // are packed asynchronously by this worker; the listener mirrors results into the path worker.
+      currentWorld.cache.setPacker(this.packerClient)
       currentWorld.cache.setChunkListener(chunk => {
         if (this.worldProvider.getCurrentWorld() === currentWorld) {
           this.pathWorker?.cacheChunk(chunkToCacheMessage(chunk))
@@ -369,15 +370,35 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
       })
     }
     if (oldPackerClient !== null) {
-      void oldPackerClient.terminate().catch(error => {
-        console.error('Baritone: failed to terminate old packer worker: ' + String(error))
-      })
+      const oldCache = oldWorld?.cache ?? null
+      const terminateOld = (): void => {
+        void Promise.resolve(oldPackerClient.terminate()).catch(error => {
+          console.error('Baritone: failed to terminate old packer worker: ' + String(error))
+        })
+      }
+      if (oldCache === null || !oldCache.hasPendingWork()) {
+        oldCache?.save()
+        terminateOld()
+      } else {
+        const flushOldPacker = async (): Promise<void> => {
+          try {
+            await oldCache.whenIdle()
+            oldCache.save()
+            await oldPackerClient.terminate()
+          } catch (error) {
+            console.error('Baritone: failed to flush/terminate old packer worker: ' + String(error))
+            terminateOld()
+          }
+        }
+        void flushOldPacker()
+      }
     }
   }
 
   /**
    * Called with the snapshot captured once for a chunkColumnLoad event, before GameEventHandler
-   * repacks it (whose CachedWorld listener mirrors the packed chunk via cacheChunk).
+   * queues it for packing; the CachedWorld listener mirrors the packed chunk into the path
+   * worker when the packer finishes (asynchronously in production).
    */
   handleChunkColumnLoad (snapshot: ChunkSnapshot | null, _chunkX: number, _chunkZ: number): void {
     if (snapshot !== null) {
@@ -429,17 +450,38 @@ export class Baritone extends EventEmitter implements IBaritone, IBaritoneComman
       this.cachedWorldListenerTarget.cache.setChunkListener(null)
       this.cachedWorldListenerTarget = null
     }
+    const currentWorld = this.worldProvider.getCurrentWorld()
+    const currentCache = currentWorld?.cache ?? null
     if (pathWorker !== null) {
       void pathWorker.terminate().catch(error => {
         console.error('Baritone shutdown: failed to terminate path worker: ' + String(error))
       })
     }
-    if (packerClient !== null) {
-      void packerClient.terminate().catch(error => {
-        console.error('Baritone shutdown: failed to terminate packer worker: ' + String(error))
-      })
-    }
+    // Save the closed world once, then wait for in-flight packs, save their chunks, and terminate
+    // the packer worker so shutdown does not drop queued cache work.
     this.worldProvider.closeWorld()
+    if (packerClient !== null) {
+      const terminatePacker = (): void => {
+        void Promise.resolve(packerClient.terminate()).catch(error => {
+          console.error('Baritone shutdown: failed to terminate packer worker: ' + String(error))
+        })
+      }
+      if (currentCache === null || !currentCache.hasPendingWork()) {
+        terminatePacker()
+      } else {
+        const flushPacker = async (): Promise<void> => {
+          try {
+            await currentCache.whenIdle()
+            currentCache.save()
+            await packerClient.terminate()
+          } catch (error) {
+            console.error('Baritone shutdown: failed to flush packer worker: ' + String(error))
+            terminatePacker()
+          }
+        }
+        void flushPacker()
+      }
+    }
     this.unsubscribeLog()
     const target = this.bot as unknown as { baritone?: Baritone }
     if (target.baritone === this) {

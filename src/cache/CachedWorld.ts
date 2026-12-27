@@ -1,4 +1,13 @@
 // Ported from Baritone (LGPL-3.0): src/main/java/baritone/cache/CachedWorld.java
+//
+// Packing runs off the main thread through a CachedWorldPacker. Production uses the
+// thread-backed PackerClient (src/worker/packerClient.ts + packerWorker); unit tests can inject
+// an inline packer through CachedWorldOptions. queueForPacking() follows upstream's
+// PackerThread semantics: one logical packer task at a time, latest snapshot per chunk wins
+// while queued, queue overflow drops the oldest entries, and getCachedChunk() returns null until
+// the pack completes. whenIdle() / flush() await pending packs; save() saves completed chunks
+// and schedules another save once pending packs finish so shutdown/world-change cannot drop
+// queued chunks.
 
 import { mkdirSync } from 'node:fs'
 import { BlockPos } from '../api/utils/BlockPos'
@@ -7,11 +16,31 @@ import type { ICachedWorld } from '../api/cache/ICachedWorld'
 import type { ChunkSnapshot } from '../utils/WorldView'
 import { CachedChunk } from './CachedChunk'
 import { CachedRegion } from './CachedRegion'
-import { ChunkPacker } from './ChunkPacker'
 import type { DimensionInfo } from './DimensionInfo'
+import { PackerClient } from '../worker/packerClient'
+import { cacheMessageToChunk } from '../worker/cacheSerialize'
+import type { CacheChunkMessage } from '../worker/protocol'
 
 function chunkKey (chunkX: number, chunkZ: number): bigint {
   return BigInt.asUintN(64, (BigInt(chunkX >>> 0) << 32n) | BigInt(chunkZ >>> 0))
+}
+
+function isPromiseLike<T> (value: T | Promise<T>): value is Promise<T> {
+  return typeof (value as { then?: unknown }).then === 'function'
+}
+
+/** Packer contract used by CachedWorld. Inline implementations may return synchronously. */
+export interface CachedWorldPacker {
+  pack(snapshot: ChunkSnapshot): CacheChunkMessage | Promise<CacheChunkMessage>
+  terminate?(): Promise<void> | void
+}
+
+export interface CachedWorldOptions {
+  /**
+   * Packer for queueForPacking(). Defaults to a worker-backed PackerClient; tests may inject an
+   * InlineChunkPacker for deterministic synchronous packing.
+   */
+  packer?: CachedWorldPacker | null
 }
 
 /**
@@ -52,7 +81,22 @@ export class CachedWorld implements ICachedWorld {
    */
   private chunkListener: ((chunk: CachedChunk) => void) | null = null
 
-  constructor (directory: string, dimension: DimensionInfo, settings?: Settings) {
+  private packer: CachedWorldPacker | null
+
+  /** True while the drain loop is running (including while awaiting an async pack). */
+  private draining = false
+
+  private readonly idleResolvers: Array<() => void> = []
+
+  /** Set when save() runs while packs are still pending; the drain loop saves again. */
+  private pendingSave = false
+
+  constructor (
+    directory: string,
+    dimension: DimensionInfo,
+    settings?: Settings,
+    options: CachedWorldOptions = {}
+  ) {
     try {
       mkdirSync(directory, { recursive: true })
     } catch {
@@ -61,6 +105,9 @@ export class CachedWorld implements ICachedWorld {
     this.directory = directory
     this.dimension = dimension
     this.settings = settings ?? new Settings()
+    this.packer = options.packer !== undefined
+      ? options.packer
+      : new PackerClient(dimension, undefined, this.settings)
   }
 
   /**
@@ -76,37 +123,103 @@ export class CachedWorld implements ICachedWorld {
     this.chunkListener = listener
   }
 
+  /** Replace the packer used for pending/future packs (Baritone attaches its per-world PackerClient). */
+  setPacker (packer: CachedWorldPacker | null): void {
+    if (this.packer === packer) {
+      return
+    }
+    this.packer = packer
+    this.pump()
+  }
+
   queueForPacking (chunk: ChunkSnapshot): void {
     const key = chunkKey(chunk.chunkX, chunk.chunkZ)
     if (!this.toPackMap.has(key)) {
       this.toPackQueue.push(key)
     }
     this.toPackMap.set(key, chunk)
-    this.runPacker()
+    this.pump()
   }
 
-  /**
-   * Drains the packing queue synchronously. Upstream runs this on a PackerThread;
-   * until the worker integration lands, queueForPacking() runs it on the caller.
-   */
-  runPacker (): void {
-    while (this.toPackQueue.length > 0) {
-      const key = this.toPackQueue.shift()!
-      const chunk = this.toPackMap.get(key)
-      this.toPackMap.delete(key)
-      if (chunk === undefined) {
-        continue
+  /** Resolves after every snapshot queued so far has been packed (or dropped by queue overflow). */
+  whenIdle (): Promise<void> {
+    if (!this.draining && this.toPackQueue.length === 0) {
+      return Promise.resolve()
+    }
+    return new Promise(resolve => {
+      this.idleResolvers.push(resolve)
+    })
+  }
+
+  /** Alias of whenIdle(): drains pending packer work before a save or teardown. */
+  flush (): Promise<void> {
+    return this.whenIdle()
+  }
+
+  /** True while queued or in-flight packs remain. */
+  hasPendingWork (): boolean {
+    return this.draining || this.toPackQueue.length > 0
+  }
+
+  private pump (): void {
+    if (this.draining) {
+      return
+    }
+    if (this.packer === null || this.toPackQueue.length === 0) {
+      if (this.toPackQueue.length === 0) {
+        this.finishIdle()
       }
-      if (this.toPackQueue.length > this.settings.chunkPackerQueueMaxSize.value) {
-        continue
+      return
+    }
+    this.draining = true
+    void this.drainLoop()
+  }
+
+  private async drainLoop (): Promise<void> {
+    try {
+      while (this.toPackQueue.length > 0) {
+        const packer = this.packer
+        if (packer === null) {
+          break
+        }
+        const key = this.toPackQueue.shift()!
+        const chunk = this.toPackMap.get(key)
+        this.toPackMap.delete(key)
+        if (chunk === undefined) {
+          continue
+        }
+        if (this.toPackQueue.length > this.settings.chunkPackerQueueMaxSize.value) {
+          continue
+        }
+        try {
+          const result = packer.pack(chunk)
+          const message = isPromiseLike(result) ? await result : result
+          this.updateCachedChunk(cacheMessageToChunk(message))
+        } catch (error) {
+          // in the case of an exception, keep consuming from the queue so as not to leak memory
+          console.error(`Failed to pack chunk (${chunk.chunkX},${chunk.chunkZ}): ${String(error)}`)
+        }
       }
-      try {
-        const cached = ChunkPacker.packChunk(chunk, this.dimension, this.settings)
-        this.updateCachedChunk(cached)
-      } catch (error) {
-        // in the case of an exception, keep consuming from the queue so as not to leak memory
-        console.error(`Failed to pack chunk (${chunk.chunkX},${chunk.chunkZ}): ${String(error)}`)
+    } finally {
+      this.draining = false
+      if (this.toPackQueue.length > 0) {
+        this.pump()
+      } else {
+        this.finishIdle()
       }
+    }
+  }
+
+  private finishIdle (): void {
+    if (this.toPackQueue.length > 0) {
+      return
+    }
+    if (this.pendingSave) {
+      this.pendingSave = false
+      this.saveRegions()
+    }
+    for (const resolve of this.idleResolvers.splice(0)) {
+      resolve()
     }
   }
 
@@ -180,6 +293,14 @@ export class CachedWorld implements ICachedWorld {
   }
 
   save (): void {
+    this.saveRegions()
+    if (this.draining || this.toPackQueue.length > 0) {
+      // Pending packs will land after this save; write them out once the drain loop finishes.
+      this.pendingSave = true
+    }
+  }
+
+  private saveRegions (): void {
     if (!this.settings.chunkCaching.value) {
       // even if we aren't saving to disk, still delete expired old chunks from RAM
       for (const region of this.allRegions()) {

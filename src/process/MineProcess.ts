@@ -4,9 +4,13 @@
 // - Baritone.settings() is per-bot: this.baritone.settings().
 // - BaritoneAPI.getProvider().getWorldScanner() is resolved through an optional host hook
 //   (getWorldScanner) with FasterWorldScanner.INSTANCE as the upstream default.
+// - Rescans run on the path worker's dedicated scan thread (PathWorkerClient.scan) when a
+//   pathWorker is available; while a scan is in flight the last known locations stay in use and
+//   newer rescan requests coalesce into one pending re-request. Without a pathWorker (before world
+//   init/tests) the scan falls back to the main-thread searchWorld implementation.
 // - Baritone.getExecutor().execute(task) is resolved through an optional host hook
-//   (getExecutor); the default schedules on the microtask queue so scanning never runs inside
-//   the tick call stack.
+//   (getExecutor); the default schedules periodic rescan work on the microtask queue so it never
+//   runs inside the tick call stack.
 // - baritone.bsi (the per-tick BlockStateInterface) is built from ctx on demand with the same
 //   options (pathThroughCachedOnly / world border).
 // - BlockPos List.contains / distinct / Map keys use coordinate identity explicitly because
@@ -41,6 +45,9 @@ import { GoalRunAway } from '../api/pathing/goals/GoalRunAway'
 import { GoalRunAwayNoGoal } from '../api/pathing/goals/GoalRunAwayNoGoal'
 import type { Goal } from '../api/pathing/goals/Goal'
 import type { IWorldScanner } from '../api/cache/IWorldScanner'
+import type { WorldScanFilter } from '../cache/worldScannerHelpers'
+import { buildWorldScanRequest, preloadCachedWorldForScan, resolveScanWorker, type ScanWorkerLike } from '../worker/scanRequest'
+import type { PathScanOutcome, PathScanRequest } from '../worker/pathWorkerClient'
 import type { BlockDef, BlockState } from '../utils/BlockState'
 
 function positionKey (pos: BlockPos): string {
@@ -69,6 +76,12 @@ interface ExecutorLike {
   execute(task: () => void): void
 }
 
+
+/** Minimal lookup surface used by searchWorld/prune, satisfied by BlockOptionalMetaLookup and worker descriptors. */
+export interface MineScanFilter extends WorldScanFilter {
+  has(state: BlockState): boolean
+}
+
 /**
  * Mine blocks of a certain type
  *
@@ -83,6 +96,11 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
   private branchPointRunaway: GoalRunAway | null = null
   private desiredQuantity = 0
   private tickCount = 0
+
+  /** Cancels results from superseded mine()/cancel() calls. */
+  private scanToken = 0
+  private scanInFlight = false
+  private pendingRescan: { token: number; already: BlockPos[]; context: CalculationContext } | null = null
 
   constructor (baritone: IBaritone) {
     super(baritone)
@@ -112,6 +130,9 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
       }
     }
     if (calcFailed) {
+      if (this.knownOreLocations.length === 0 && this.scanInFlight) {
+        return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE)
+      }
       const filterString = String(this.filter)
       if (this.knownOreLocations.length > 0 && settings.blacklistClosestOnFailure.value) {
         const message = 'Unable to find any path to ' + filterString + ', blacklisting presumably unreachable closest instance...'
@@ -150,7 +171,12 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
     const mineGoalUpdateInterval = settings.mineGoalUpdateInterval.value
     const curr = [...this.knownOreLocations]
     // rescan does nothing in legit mode, so don't spin up a background rescan for it to do nothing
-    if (mineGoalUpdateInterval !== 0 && this.tickCount++ % mineGoalUpdateInterval === 0 && !settings.legitMine.value) {
+    if (
+      mineGoalUpdateInterval !== 0 &&
+      this.tickCount++ % mineGoalUpdateInterval === 0 &&
+      !settings.legitMine.value &&
+      !(this.scanInFlight && curr.length === 0)
+    ) {
       const context = new CalculationContext(this.baritone, true)
       this.scheduleRescan(() => this.rescan(curr, context))
     }
@@ -202,6 +228,10 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
     }
     const command = this.updateGoal()
     if (command === null) {
+      if (this.scanInFlight) {
+        // Initial or refresh scan is still running off-thread; wait instead of cancelling.
+        return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE)
+      }
       // none in range
       // maybe say something in chat? (ahem impact)
       this.cancel()
@@ -326,17 +356,94 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
     if (settings.legitMine.value) {
       return
     }
+    const worker = resolveScanWorker(this.baritone)
+    if (worker === null) {
+      // Main-thread fallback when no path worker exists (before world init / tests). Production
+      // Baritone always has a pathWorker after world init, so scans run on the scan worker thread.
+      const dropped = this.droppedItemsScan()
+      const locs = MineProcess.searchWorld(
+        context,
+        filter,
+        settings.mineMaxOreLocationsCount.value,
+        already,
+        this.blacklist,
+        dropped
+      )
+      locs.push(...dropped)
+      this.applyScanResult(locs)
+      return
+    }
+    const pending = { token: this.scanToken, already: [...already], context }
+    if (this.scanInFlight) {
+      // Coalesce re-requests while a scan is in flight; the latest request runs afterwards.
+      this.pendingRescan = pending
+      return
+    }
+    this.dispatchScan(pending, worker)
+  }
+
+  private dispatchScan (
+    pending: { token: number; already: BlockPos[]; context: CalculationContext },
+    worker: ScanWorkerLike
+  ): void {
+    const settings = this.baritone.settings()
+    const filter = this.filterFilter()
+    if (filter === null || settings.legitMine.value) {
+      return
+    }
     const dropped = this.droppedItemsScan()
-    const locs = MineProcess.searchWorld(
-      context,
-      filter,
-      settings.mineMaxOreLocationsCount.value,
-      already,
-      this.blacklist,
-      dropped
-    )
-    locs.push(...dropped)
+    let request: PathScanRequest
+    try {
+      preloadCachedWorldForScan(this.baritone, filter)
+      request = buildWorldScanRequest(this.baritone, pending.context, {
+        filter,
+        max: settings.mineMaxOreLocationsCount.value,
+        alreadyKnown: pending.already,
+        blacklist: [...this.blacklist],
+        dropped
+      })
+    } catch (error) {
+      console.error('MineProcess rescan failed: ' + String(error))
+      this.continuePendingScan()
+      return
+    }
+    this.scanInFlight = true
+    let scanPromise: Promise<PathScanOutcome>
+    try {
+      scanPromise = worker.scan(request)
+    } catch (error) {
+      console.error('MineProcess rescan failed: ' + String(error))
+      this.scanInFlight = false
+      this.continuePendingScan()
+      return
+    }
+    void scanPromise.then(outcome => {
+      if (pending.token !== this.scanToken) {
+        return
+      }
+      const locs = [...outcome.locations]
+      locs.push(...outcome.dropped)
+      this.applyScanResult(locs)
+    }).catch(error => {
+      console.error('MineProcess rescan failed: ' + String(error))
+    }).finally(() => {
+      this.scanInFlight = false
+      this.continuePendingScan()
+    })
+  }
+
+  private continuePendingScan (): void {
+    const next = this.pendingRescan
+    this.pendingRescan = null
+    if (next !== null && next.token === this.scanToken) {
+      this.rescan(next.already, next.context)
+    }
+  }
+
+  private applyScanResult (locs: BlockPos[]): void {
+    const settings = this.baritone.settings()
     if (locs.length === 0 && !settings.exploreForBlocks.value) {
+      const filter = this.filterFilter() ?? this.filter
       const message = 'No locations for ' + String(filter) + ' known, cancelling'
       this.logDirect(message)
       if (settings.notificationOnMineFail.value) {
@@ -436,7 +543,7 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
 
   static searchWorld (
     ctx: CalculationContext,
-    filter: BlockOptionalMetaLookup,
+    filter: MineScanFilter,
     max: number,
     alreadyKnown: readonly BlockPos[],
     blacklist: readonly BlockPos[],
@@ -466,9 +573,11 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
     locs = MineProcess.prune(ctx, locs, filter, max, blacklist, dropped)
 
     if (untracked.length > 0 || (settings.extendCacheOnThreshold.value && locs.length < max)) {
+      // Scanner implementations only consult blocks()/hasStateId(); the IWorldScanner signature
+      // names the main-thread lookup class while worker scans use the same structural filter.
       locs.push(...MineProcess.scannerFor(ctx.getBaritone()).scanChunkRadius(
         ctx.getBaritone().getPlayerContext(),
-        filter,
+        filter as unknown as BlockOptionalMetaLookup,
         max,
         10,
         32
@@ -532,7 +641,7 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
   private static prune (
     ctx: CalculationContext,
     locs2: BlockPos[],
-    filter: BlockOptionalMetaLookup,
+    filter: MineScanFilter,
     max: number,
     blacklist: readonly BlockPos[],
     dropped: BlockPos[]
@@ -713,6 +822,8 @@ export class MineProcess extends BaritoneProcessHelper implements IMineProcess {
     if (this.filterFilter() === null) {
       this.filter = null
     }
+    this.scanToken++
+    this.pendingRescan = null
     this.desiredQuantity = quantity
     this.knownOreLocations = []
     this.blacklist = []

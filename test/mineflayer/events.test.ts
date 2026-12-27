@@ -62,6 +62,25 @@ describe('worldDescriptorFor', () => {
     expect(desc.dimensionHeight).toBe(128)
     expect(desc.minY).toBe(0)
   })
+
+  it('falls back to the connected client socket for real mineflayer bots without bot.options', () => {
+    const bot = {
+      game: { dimension: 'overworld', minY: -64, height: 384 },
+      _client: { socket: { remoteAddress: '127.0.0.1', remotePort: 43127 } }
+    } as unknown as Bot
+    expect(worldDescriptorFor(bot, '/data')).toEqual({
+      serverKey: '127.0.0.1:43127',
+      dimensionName: 'minecraft:overworld',
+      dimensionHeight: 384,
+      minY: -64,
+      dataDir: '/data'
+    })
+    // Explicit hook server key (forwarded from plugin botOptions) wins over the socket.
+    expect(worldDescriptorFor(bot, '/data', 'play.example:25599').serverKey).toBe('play.example:25599')
+    // With no options and no socket, keep the createBot defaults.
+    const bare = { game: { dimension: 'overworld', minY: -64, height: 384 } } as unknown as Bot
+    expect(worldDescriptorFor(bare, '/data').serverKey).toBe('localhost:25565')
+  })
 })
 
 describe('wireBotEvents', () => {

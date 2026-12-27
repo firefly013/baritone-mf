@@ -18,9 +18,64 @@ const LOGICAL_HEIGHTS: Record<string, number> = {
   the_end: 256
 }
 
-export function worldDescriptorFor (bot: Bot, dataDir: string): InitWorldOptions {
-  const options = (bot as unknown as { options?: { host?: string; port?: number } }).options ?? {}
-  const serverKey = `${options.host ?? 'localhost'}:${options.port ?? 25565}`
+interface ServerEndpointOptions {
+  host?: unknown
+  port?: unknown
+}
+
+function endpointKey (options: ServerEndpointOptions | null | undefined): string | null {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return null
+  }
+  const host = typeof options.host === 'string' && options.host.length > 0 ? options.host : null
+  const port = typeof options.port === 'number' && Number.isFinite(options.port)
+    ? options.port
+    : typeof options.port === 'string' && options.port.length > 0
+      ? options.port
+      : null
+  if (host === null && port === null) {
+    return null
+  }
+  return `${host ?? 'localhost'}:${port ?? 25565}`
+}
+
+/**
+ * Resolves the per-server data directory key: explicit hook serverKey (from plugin loadPlugin
+ * botOptions), then bot.options, then client options/socket remote address+port, then the
+ * createBot defaults localhost:25565. Real mineflayer bots do not expose bot.options, so the
+ * plugin forwards botOptions and this falls back to the connected TCP socket.
+ */
+export function resolveServerKey (bot: Bot, serverKeyOverride?: string): string {
+  if (typeof serverKeyOverride === 'string' && serverKeyOverride.length > 0) {
+    return serverKeyOverride
+  }
+  const rawBot = bot as unknown as {
+    options?: ServerEndpointOptions
+    _client?: {
+      options?: ServerEndpointOptions
+      socket?: { remoteAddress?: unknown; remotePort?: unknown }
+    }
+  }
+  const fromBotOptions = endpointKey(rawBot.options)
+  if (fromBotOptions !== null) {
+    return fromBotOptions
+  }
+  const fromClientOptions = endpointKey(rawBot._client?.options)
+  if (fromClientOptions !== null) {
+    return fromClientOptions
+  }
+  const socket = rawBot._client?.socket
+  const fromSocket = socket === undefined
+    ? null
+    : endpointKey({ host: socket.remoteAddress, port: socket.remotePort })
+  if (fromSocket !== null) {
+    return fromSocket
+  }
+  return 'localhost:25565'
+}
+
+export function worldDescriptorFor (bot: Bot, dataDir: string, serverKeyOverride?: string): InitWorldOptions {
+  const serverKey = resolveServerKey(bot, serverKeyOverride)
   const game = bot.game as unknown as { dimension?: string; minY?: number; height?: number }
   const rawDimension = game.dimension ?? 'overworld'
   const cleanDimension = rawDimension.replace(/^minecraft:/, '')
@@ -42,6 +97,8 @@ export interface BotEventSource {
 
 export interface BotEventHooks {
   dataDir: string
+  /** Optional server key forwarded from plugin loadPlugin botOptions (host:port). */
+  serverKey?: string
   /** Called once per distinct world (server + dimension), after WorldEvent POST is dispatched. */
   onWorldChanged?: (descriptor: InitWorldOptions) => void
   /**
@@ -228,7 +285,7 @@ export function wireBotEvents (bot: Bot, events: BaritoneEventTarget, hooks: Bot
     if ((bot.game as unknown as { dimension?: string }).dimension === undefined) {
       return
     }
-    const descriptor = worldDescriptorFor(bot, hooks.dataDir)
+    const descriptor = worldDescriptorFor(bot, hooks.dataDir, hooks.serverKey)
     const key = `${descriptor.serverKey}|${descriptor.dimensionName}|${descriptor.dimensionHeight}|${descriptor.minY}`
     if (key === currentWorldKey) {
       return

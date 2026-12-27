@@ -415,6 +415,43 @@ describe('WorldScanner', () => {
   })
 })
 
+describe('WorldScanner per-section all-air semantics', () => {
+  it('skips all-air sections inside a non-empty chunk even when filtering air', () => {
+    const snapshot: ChunkSnapshot = {
+      chunkX: 0,
+      chunkZ: 0,
+      minY: 0,
+      height: 32,
+      states: new Uint16Array(256 * 32)
+    }
+    snapshot.states[stateIndex(0, 5, 5, 5)] = STONE.stateId
+    const world = new SnapshotWorld({ minY: 0, height: 32 }).setSnapshot(snapshot)
+    const { ctx } = makeContext(world, new BetterBlockPos(2, 5, 2))
+    const air = new BlockOptionalMetaLookup(new BlockOptionalMeta('air'))
+
+    const all = WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 0, z: 0 }, 5000, 10)
+    expect(all).toHaveLength(4096 - 1) // section 0 mixed (air found), section 1 all-air skipped
+    expect(all.every(p => p.y < 16)).toBe(true)
+    expect(all.some(p => p.equals(new BlockPos(5, 5, 5)))).toBe(false)
+
+    // yLevelThreshold still terminates the scan within the mixed section.
+    const thresholded = WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 0, z: 0 }, 5000, 2)
+    expect(thresholded.length).toBeGreaterThan(0)
+    expect(thresholded.every(p => p.y < 16)).toBe(true)
+  })
+
+  it('keeps the getState fallback path identical for all-air sections', () => {
+    const world = new ScannerWorld({ minY: 0, height: 32 })
+      .loadChunk(0, 0)
+      .set(1, 5, 1, STONE)
+    const { ctx } = makeContext(world, new BetterBlockPos(2, 5, 2))
+    const air = new BlockOptionalMetaLookup(new BlockOptionalMeta('air'))
+    const res = WorldScanner.INSTANCE.scanChunk(ctx, air, { x: 0, z: 0 }, 5000, 10)
+    expect(res).toHaveLength(4096 - 1)
+    expect(res.every(p => p.y < 16)).toBe(true)
+  })
+})
+
 describe('WorldScanner empty-chunk semantics', () => {
   it('skips loaded all-air chunks like LevelChunk#isEmpty even when filtering air', () => {
     const world = new ScannerWorld()
