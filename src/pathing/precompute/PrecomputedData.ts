@@ -10,6 +10,7 @@ import type { BlockState } from '../../utils/BlockState'
 import type { BlockStateInterface } from '../../utils/BlockStateInterface'
 import { MovementHelper } from '../movement/MovementHelper'
 import { Ternary } from './Ternary'
+import { isInfestedBlockName } from '../../utils/BlockSemantics'
 
 // bit layout (low to high)
 // 0 completed, 1 fullyPassable maybe, 2 fullyPassable, 3 canWalkThrough maybe, 4 canWalkThrough,
@@ -115,7 +116,7 @@ export class PrecomputedData {
 
     if (this.blocksToDisallowBreaking.some(name => normalize(name) === block.name) ||
       block.name === 'ice' ||
-      isInfested(block.name)) {
+      isInfestedBlockName(block.name)) {
       blockData |= NEVER_BREAK_MASK
     }
 
@@ -167,16 +168,6 @@ export class PrecomputedData {
   neverBreak (_bsi: BlockStateInterface, state: BlockState): boolean {
     return (this.flags(state) & NEVER_BREAK_MASK) !== 0
   }
-}
-
-const INFESTED_NAMES = new Set([
-  'infested_stone', 'infested_cobblestone', 'infested_stone_bricks',
-  'infested_mossy_stone_bricks', 'infested_cracked_stone_bricks',
-  'infested_chiseled_stone_bricks', 'infested_deepslate'
-])
-
-function isInfested (name: string): boolean {
-  return INFESTED_NAMES.has(name)
 }
 
 function normalize (name: string): string {

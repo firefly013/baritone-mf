@@ -413,7 +413,7 @@ export abstract class Movement implements IMovement {
     }
     const result: BlockPos[] = []
     for (const positionToBreak of this.positionsToBreak) {
-      if (!MovementHelper.canWalkThrough(bsi, positionToBreak.x, positionToBreak.y, positionToBreak.z, undefined, this.baritone.settings())) {
+      if (!MovementHelper.canWalkThrough(bsi, positionToBreak.x, positionToBreak.y, positionToBreak.z, this.baritone.settings())) {
         result.push(positionToBreak)
       }
     }
@@ -427,7 +427,7 @@ export abstract class Movement implements IMovement {
     }
     const result: BlockPos[] = []
     if (this.positionToPlace !== null &&
-      !MovementHelper.canWalkOn(bsi, this.positionToPlace.x, this.positionToPlace.y, this.positionToPlace.z, undefined, this.baritone.settings())) {
+      !MovementHelper.canWalkOn(bsi, this.positionToPlace.x, this.positionToPlace.y, this.positionToPlace.z, this.baritone.settings())) {
       result.push(this.positionToPlace)
     }
     this.toPlaceCached = result

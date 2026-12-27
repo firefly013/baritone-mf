@@ -3,7 +3,7 @@
 import type { IBaritone } from '../../../api/IBaritone'
 import { MovementStatus } from '../../../api/pathing/movement/MovementStatus'
 import { BetterBlockPos } from '../../../api/utils/BetterBlockPos'
-import { Movement } from '../Movement'
+import { Movement, validPositionSet } from '../Movement'
 import { MovementHelper } from '../MovementHelper'
 import type { MovementState } from '../MovementState'
 import type { CalculationContext } from '../CalculationContext'
@@ -27,7 +27,7 @@ export class MovementDownward extends Movement {
   }
 
   protected override calculateValidPositions (): Set<BetterBlockPos> {
-    return new Set([this.src, this.dest])
+    return validPositionSet(this.src, this.dest)
   }
 
   static cost (context: CalculationContext, x: number, y: number, z: number): number {
