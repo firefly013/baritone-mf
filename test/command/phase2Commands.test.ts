@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { BlockStateInterface } from '../../src/utils/BlockStateInterface'
 import type { IFollowProcess } from '../../src/api/process/IFollowProcess'
 import type { IFarmProcess } from '../../src/api/process/IFarmProcess'
 import type { IExploreProcess } from '../../src/api/process/IExploreProcess'
@@ -292,6 +293,7 @@ class FakeWorldData implements IWorldData {
 }
 
 class FakeHost implements IBaritoneCommandHost {
+  bsi: BlockStateInterface | null = null
   readonly settingsState = new Settings()
   readonly playerContext = new FakePlayerContext()
   readonly pathingBehavior = new FakePathingBehavior()

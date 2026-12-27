@@ -2,17 +2,7 @@
 
 import { BlockPos } from '../../utils/BlockPos'
 import { Pair } from '../../utils/Pair'
-
-// Minimal stand-ins for the Minecraft types replaced by our TS types (Task 4 owns the real
-// BlockState/BlockDef; Task 18 swaps these aliases for the real imports).
-export interface BlockDefLike {
-  readonly id: number
-  readonly name: string
-}
-
-export interface BlockStateLike {
-  getBlock(): BlockDefLike
-}
+import type { BlockState } from '../../../utils/BlockState'
 
 export interface ChunkPosLike {
   readonly x: number
@@ -24,9 +14,9 @@ export interface ChunkPosLike {
  */
 export class BlockChangeEvent {
   private readonly chunk: ChunkPosLike
-  private readonly blocks: readonly Pair<BlockPos, BlockStateLike>[]
+  private readonly blocks: readonly Pair<BlockPos, BlockState>[]
 
-  constructor(pos: ChunkPosLike, blocks: readonly Pair<BlockPos, BlockStateLike>[]) {
+  constructor(pos: ChunkPosLike, blocks: readonly Pair<BlockPos, BlockState>[]) {
     this.chunk = pos
     this.blocks = blocks
   }
@@ -35,7 +25,7 @@ export class BlockChangeEvent {
     return this.chunk
   }
 
-  getBlocks(): readonly Pair<BlockPos, BlockStateLike>[] {
+  getBlocks(): readonly Pair<BlockPos, BlockState>[] {
     return this.blocks
   }
 }

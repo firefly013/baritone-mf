@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
-import {
-  GameEventHandler,
-  type IBaritoneLike,
-  type IWorldData,
-  type LevelLike,
-  type WorldProviderLike
-} from '../../src/event/GameEventHandler'
+import { GameEventHandler, type LevelChunkAccess } from '../../src/event/GameEventHandler'
+import type { IBaritone } from '../../src/api/IBaritone'
+import type { IPlayerContext } from '../../src/api/utils/IPlayerContext'
+import type { IWorldData } from '../../src/api/cache/IWorldData'
+import type { ICachedWorld } from '../../src/api/cache/ICachedWorld'
+import type { IWaypointCollection } from '../../src/api/cache/IWaypointCollection'
+import type { IWorldProvider } from '../../src/api/cache/IWorldProvider'
 import { BlockPos } from '../../src/api/utils/BlockPos'
 import { Pair } from '../../src/api/utils/Pair'
 import { EventState } from '../../src/api/event/events/type/EventState'
 import { TickEvent, TickType } from '../../src/api/event/events/TickEvent'
 import { PlayerUpdateEvent } from '../../src/api/event/events/PlayerUpdateEvent'
 import { ChunkEvent } from '../../src/api/event/events/ChunkEvent'
-import { BlockChangeEvent, type BlockStateLike } from '../../src/api/event/events/BlockChangeEvent'
+import { BlockChangeEvent } from '../../src/api/event/events/BlockChangeEvent'
 import { WorldEvent } from '../../src/api/event/events/WorldEvent'
 import { ChatEvent } from '../../src/api/event/events/ChatEvent'
 import { PathEvent } from '../../src/api/event/events/PathEvent'
@@ -22,40 +22,68 @@ import { SprintStateEvent } from '../../src/api/event/events/SprintStateEvent'
 import { PacketEvent } from '../../src/api/event/events/PacketEvent'
 import { AbstractGameEventListener } from '../../src/api/event/listener/AbstractGameEventListener'
 import { Rotation } from '../../src/api/utils/Rotation'
+import { BlockState } from '../../src/utils/BlockState'
+import { BlockStateInterface } from '../../src/utils/BlockStateInterface'
+import { Settings } from '../../src/api/Settings'
+import type { ChunkSnapshot } from '../../src/utils/WorldView'
 
-function makeBlockState(name: string): BlockStateLike {
-  return { getBlock: () => ({ id: 1, name }) }
+function makeBlockState (name: string): BlockState {
+  return BlockState.fromName(name)
 }
 
-function makeHost(
+function makeSnapshot (chunkX: number, chunkZ: number): ChunkSnapshot {
+  return { chunkX, chunkZ, minY: -64, height: 384, states: new Uint16Array(256 * 384) }
+}
+
+function makeHost (
   options: { chunkLoaded?: boolean; worldLoaded?: boolean; repackOnAnyBlockChange?: boolean } = {}
 ) {
   const calls: string[] = []
   const chunkSourceArgs: Array<[number, number, null, false]> = []
-  const queued: unknown[] = []
+  const queued: ChunkSnapshot[] = []
   const initWorldArgs: unknown[] = []
-  const chunk = { name: 'chunk' }
-  const loadedChunk = { name: 'loadedChunk' }
-  const world: LevelLike = {
+  const chunk = makeSnapshot(1, 2)
+  const loadedChunk = makeSnapshot(1, 2)
+
+  const world: LevelChunkAccess & Record<string, unknown> = {
+    minY: -64,
+    height: 384,
+    getState: () => BlockState.fromName('air'),
+    hasChunk: () => options.chunkLoaded !== false,
+    getBlockState: () => BlockState.fromName('air'),
+    getMinY: () => -64,
+    getMaxY: () => 319,
+    getHeight: () => 384,
+    isLoaded: () => options.chunkLoaded !== false,
+    clip: () => null,
     getChunkSource: () => ({
-      getChunk: (x, z, unused, load) => {
+      getChunk: (x: number, z: number, unused: null, load: false) => {
         chunkSourceArgs.push([x, z, unused, load])
         return options.chunkLoaded === false ? null : loadedChunk
       }
     }),
-    getChunk: (x, z) => {
+    getChunk: (x: number, z: number) => {
       calls.push(`getChunk(${x},${z})`)
       return chunk
     }
   }
-  const worldData: IWorldData = {
-    getCachedWorld: () => ({
-      queueForPacking: (queuedChunk: unknown) => {
-        queued.push(queuedChunk)
-      }
-    })
+
+  const cachedWorld: ICachedWorld = {
+    getRegion: () => null,
+    queueForPacking: (queuedChunk: ChunkSnapshot) => {
+      queued.push(queuedChunk)
+    },
+    isCached: () => false,
+    getLocationsOf: () => [],
+    reloadAllFromDisk: () => {},
+    save: () => {}
   }
-  const provider: WorldProviderLike = {
+  const worldData: IWorldData = {
+    getCachedWorld: () => cachedWorld,
+    getWaypoints: () => ({} as IWaypointCollection)
+  }
+  const provider: IWorldProvider & { closeWorld(): void; initWorld(world: unknown): void } = {
+    getCurrentWorld: () => worldData,
     ifWorldLoaded: (callback) => {
       if (options.worldLoaded !== false) {
         callback(worldData)
@@ -64,24 +92,29 @@ function makeHost(
     closeWorld: () => {
       calls.push('closeWorld')
     },
-    initWorld: (worldArg) => {
+    initWorld: (worldArg: unknown) => {
       calls.push('initWorld')
       initWorldArgs.push(worldArg)
     }
   }
-  const settings = {
-    repackOnAnyBlockChange: { value: options.repackOnAnyBlockChange ?? true }
+  const settings = new Settings()
+  if (options.repackOnAnyBlockChange !== undefined) {
+    settings.repackOnAnyBlockChange.value = options.repackOnAnyBlockChange
   }
-  const baritone: IBaritoneLike = {
-    bsi: 'initial',
-    getPlayerContext: () => ({ world: () => world }),
+  const playerContext = {
+    world: () => world,
+    worldData: () => worldData
+  } as unknown as IPlayerContext
+  const baritone = {
+    bsi: 'initial' as unknown as BlockStateInterface | null,
+    getPlayerContext: () => playerContext,
     getWorldProvider: () => provider,
     settings: () => settings
-  }
-  return { baritone, calls, chunkSourceArgs, queued, initWorldArgs, chunk, world, settings }
+  } as unknown as IBaritone
+  return { baritone, calls, chunkSourceArgs, queued, initWorldArgs, chunk, world, settings, provider }
 }
 
-function collectAllEvents(handler: GameEventHandler): void {
+function collectAllEvents (handler: GameEventHandler): void {
   handler.onTick(new TickEvent(EventState.PRE, TickType.IN, 0))
   handler.onPostTick(new TickEvent(EventState.POST, TickType.OUT, 0))
   handler.onPlayerUpdate(new PlayerUpdateEvent(EventState.POST))
@@ -137,12 +170,38 @@ describe('GameEventHandler', () => {
     ])
   })
 
-  it('clears baritone.bsi on TickEvent OUT', () => {
-    const { baritone } = makeHost()
+  it('refreshes baritone.bsi on TickEvent IN and clears it on OUT', () => {
+    const { baritone, settings } = makeHost()
     const handler = new GameEventHandler(baritone)
-    baritone.bsi = {}
+
+    handler.onTick(new TickEvent(EventState.PRE, TickType.IN, 0))
+    expect(baritone.bsi).toBeInstanceOf(BlockStateInterface)
+    expect(baritone.bsi!.worldContainsLoadedChunk(0, 0)).toBe(true)
+
+    settings.pathThroughCachedOnly.value = true
+    expect(() => {
+      handler.onTick(new TickEvent(EventState.PRE, TickType.IN, 1))
+    }).not.toThrow()
+    expect(baritone.bsi).toBeInstanceOf(BlockStateInterface)
+
     handler.onTick(new TickEvent(EventState.POST, TickType.OUT, 1))
     expect(baritone.bsi).toBeNull()
+  })
+
+  it('sets bsi to null and reports when the world is not loaded yet', () => {
+    const { baritone } = makeHost()
+    baritone.getPlayerContext().worldData = () => {
+      throw new Error('No world data loaded')
+    }
+    const handler = new GameEventHandler(baritone)
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(() => handler.onTick(new TickEvent(EventState.PRE, TickType.IN, 0))).not.toThrow()
+      expect(baritone.bsi).toBeNull()
+      expect(consoleError).toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   it('AbstractGameEventListener defaults are no-ops and do not throw', () => {
@@ -183,6 +242,17 @@ describe('GameEventHandler', () => {
     expect(chunkSourceArgs).toEqual([])
     expect(onChunkEvent).toHaveBeenCalledTimes(1)
     expect(onChunkEvent.mock.calls[0]?.[0]).toBeInstanceOf(ChunkEvent)
+  })
+
+  it('packs a pre-captured chunk snapshot without reading the world again', () => {
+    const { baritone, queued, calls } = makeHost()
+    const handler = new GameEventHandler(baritone)
+    const preCaptured = makeSnapshot(3, -4)
+
+    handler.onChunkEvent(new ChunkEvent(EventState.POST, ChunkEvent.Type.POPULATE_FULL, 3, -4), preCaptured)
+
+    expect(queued).toEqual([preCaptured])
+    expect(calls).toEqual([])
   })
 
   it('queues chunks being unloaded when they are still loaded (pre-unload)', () => {
@@ -266,7 +336,13 @@ describe('GameEventHandler', () => {
     const handler = new GameEventHandler(baritone)
     const onWorldEvent = vi.fn()
     handler.registerEventListener({ onWorldEvent })
-    const world = { name: 'new-world' }
+    const world = {
+      serverKey: 'example.org:25565',
+      dimensionName: 'minecraft:overworld',
+      dimensionHeight: 384,
+      minY: -64,
+      dataDir: '/data'
+    }
 
     handler.onWorldEvent(new WorldEvent(world, EventState.POST))
 

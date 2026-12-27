@@ -4,9 +4,10 @@ import type { Bot } from 'mineflayer'
 import { EventState } from '../api/event/events/type/EventState'
 import { ChunkEventType } from '../api/event/events/ChunkEvent'
 import { WorldEvent } from '../api/event/events/WorldEvent'
-import { toBlockChangeEvent, toChunkEvent } from './worldBridge'
+import { captureChunk, chunkCoordsFromCorner, toBlockChangeEvent, toChunkEvent } from './worldBridge'
 import type { InitWorldOptions } from '../cache/WorldProvider'
 import type { GameEventHandler } from '../event/GameEventHandler'
+import type { ChunkSnapshot } from '../utils/WorldView'
 
 /** Vanilla 1.21.4 dimension_type logical_height values (dir suffix: overworld_384, the_nether_128, the_end_256). */
 const LOGICAL_HEIGHTS: Record<string, number> = {
@@ -41,6 +42,15 @@ export interface BotEventHooks {
   dataDir: string
   /** Called once per distinct world (server + dimension), after WorldEvent POST is dispatched. */
   onWorldChanged?: (descriptor: InitWorldOptions) => void
+  /**
+   * Called after the chunkColumnLoad ChunkEvent is dispatched, with the snapshot captured once
+   * for the event (null when the column is already gone from the world).
+   */
+  onChunkColumnLoad?: (snapshot: ChunkSnapshot | null, chunkX: number, chunkZ: number) => void
+  /** Called after the chunkColumnUnload ChunkEvent is dispatched. */
+  onChunkColumnUnload?: (chunkX: number, chunkZ: number) => void
+  /** Called after the blockUpdate BlockChangeEvent is dispatched. */
+  onBlockUpdate?: (position: { x: number; y: number; z: number }, stateId: number) => void
 }
 
 export type BaritoneEventTarget = Pick<GameEventHandler, 'onBlockChange' | 'onChunkEvent' | 'onWorldEvent' | 'onPlayerDeath'>
@@ -55,15 +65,39 @@ export function wireBotEvents (bot: Bot, events: BaritoneEventTarget, hooks: Bot
 
   const onBlockUpdate = (oldBlock: unknown, newBlock: unknown): void => {
     const event = toBlockChangeEvent(oldBlock as never, newBlock as never)
-    if (event !== null) {
-      events.onBlockChange(event)
+    if (event === null) {
+      return
+    }
+    events.onBlockChange(event)
+    if (hooks.onBlockUpdate !== undefined) {
+      const block = newBlock as { position: { x: number; y: number; z: number }; stateId: number }
+      hooks.onBlockUpdate({
+        x: Math.floor(block.position.x),
+        y: Math.floor(block.position.y),
+        z: Math.floor(block.position.z)
+      }, block.stateId)
     }
   }
   const onChunkLoad = (corner: { x: number; z: number }): void => {
-    events.onChunkEvent(toChunkEvent(corner, EventState.POST, ChunkEventType.POPULATE_FULL))
+    const event = toChunkEvent(corner, EventState.POST, ChunkEventType.POPULATE_FULL)
+    if (hooks.onChunkColumnLoad === undefined) {
+      events.onChunkEvent(event)
+      return
+    }
+    const { chunkX, chunkZ } = chunkCoordsFromCorner(corner)
+    const snapshot = captureChunk(bot, chunkX, chunkZ)
+    // GameEventHandler packs the same snapshot into the cached world (sync), then the owner
+    // mirrors it into the path worker.
+    events.onChunkEvent(event, snapshot)
+    hooks.onChunkColumnLoad(snapshot, chunkX, chunkZ)
   }
   const onChunkUnload = (corner: { x: number; z: number }): void => {
-    events.onChunkEvent(toChunkEvent(corner, EventState.PRE, ChunkEventType.UNLOAD))
+    const event = toChunkEvent(corner, EventState.PRE, ChunkEventType.UNLOAD)
+    events.onChunkEvent(event)
+    if (hooks.onChunkColumnUnload !== undefined) {
+      const { chunkX, chunkZ } = chunkCoordsFromCorner(corner)
+      hooks.onChunkColumnUnload(chunkX, chunkZ)
+    }
   }
   const onDeath = (): void => {
     events.onPlayerDeath()

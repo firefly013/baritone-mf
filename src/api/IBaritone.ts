@@ -1,7 +1,6 @@
 // Ported from Baritone (LGPL-3.0): src/api/java/baritone/api/IBaritone.java
 //
-// Subset: process getters for processes that have not landed yet, getCommandManager()
-// and openClick() are added when those modules land.
+// Process getters for modules that have not landed yet are added when those modules land.
 
 import type { IPathingBehavior } from './behavior/IPathingBehavior'
 import type { ISelectionManager } from './selection/ISelectionManager'
@@ -17,6 +16,8 @@ import type { IFollowProcess } from './process/IFollowProcess'
 import type { IFarmProcess } from './process/IFarmProcess'
 import type { IExploreProcess } from './process/IExploreProcess'
 import type { IEventBus } from './event/listener/IEventBus'
+import type { ICommandManager } from './command/ICommandManager'
+import type { BlockStateInterface } from '../utils/BlockStateInterface'
 import type { Settings } from './Settings'
 import type { Goal } from './pathing/goals/Goal'
 import type { ItemLike } from './utils/PlayerLike'
@@ -30,6 +31,9 @@ export interface IBaritone {
   getInputOverrideHandler(): IInputOverrideHandler
   getPlayerContext(): IPlayerContext
   getGameEventHandler(): IEventBus
+  getCommandManager(): ICommandManager
+  /** Main-thread BlockStateInterface refreshed at TickEvent IN (upstream Baritone#bsi). */
+  bsi: BlockStateInterface | null
   /** Per-bot settings (upstream's static Baritone.settings()). */
   settings(): Settings
   /** Logging hooks replacing upstream Helper's static chat/console logging. */
@@ -37,8 +41,8 @@ export interface IBaritone {
   logNotification(message: string, error?: boolean): void
   logDebug(message: string): void
   /** Phase 4 adds the full IElytraProcess; the CustomGoalProcess hook is optional until then. */
-  getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void }
-  /** InventoryBehavior is not yet wired into the concrete Baritone (Phase 1); optional like getElytraProcess. */
+  getElytraProcess?(): { isActive(): boolean; pathTo(goal: Goal | null): void; isSafeToCancel(): boolean }
+  /** InventoryBehavior is wired by the concrete Baritone; optional on the interface like upstream. */
   getInventoryBehavior?(): {
     hasGenericThrowaway(): boolean
     throwaway(select: boolean, desired: (stack: ItemLike) => boolean): boolean

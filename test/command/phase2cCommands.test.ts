@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import type { BlockStateInterface } from '../../src/utils/BlockStateInterface'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -298,6 +299,7 @@ class FakeControlManager implements IPathingControlManager {
 }
 
 class FakeHost implements IBaritoneCommandHost {
+  bsi: BlockStateInterface | null = null
   readonly settingsState = new Settings()
   readonly waypoints = new FakeWaypointCollection()
   readonly playerContext = new FakePlayerContext(new BetterBlockPos(10, 64, -3), this.waypoints)

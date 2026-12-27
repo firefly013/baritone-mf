@@ -21,7 +21,7 @@ export interface BlockStateInterfaceOptions {
   worldBorder?: WorldBorderLike
 }
 
-const VANILLA_DEFAULT_WORLD_BORDER: WorldBorderLike = {
+export const VANILLA_DEFAULT_WORLD_BORDER: WorldBorderLike = {
   getMinX: () => -29_999_984,
   getMaxX: () => 29_999_984,
   getMinZ: () => -29_999_984,
