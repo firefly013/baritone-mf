@@ -5,3 +5,4 @@ e2e/.runtime/
 coverage/
 *.log
 .superpowers/
+logs/
