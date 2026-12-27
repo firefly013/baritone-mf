@@ -106,7 +106,19 @@ export class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
   private constructor (baritone: IBaritone, options: ElytraProcessOptions) {
     super(baritone)
     this.options = options
-    baritone.getGameEventHandler().registerEventListener(this as unknown as IGameEventListener)
+    // Upstream ElytraProcess inherits the empty IGameEventListener#onTick(TickEvent) default from
+    // AbstractGameEventListener alongside its process onTick(boolean, boolean) overload. TypeScript
+    // has one method of that name here (the process signature), so register an explicit listener
+    // adapter that forwards only the events ElytraProcess overrides; forwarding the event through
+    // onTick would pass a TickEvent object where calcFailed is expected.
+    const listener: IGameEventListener = {
+      onWorldEvent: event => this.onWorldEvent(event),
+      onChunkEvent: event => this.onChunkEvent(event),
+      onBlockChange: event => this.onBlockChange(event),
+      onReceivePacket: event => this.onReceivePacket(event),
+      onPostTick: event => this.onPostTick(event)
+    }
+    baritone.getGameEventHandler().registerEventListener(listener)
   }
 
   static create (baritone: IBaritone, options: ElytraProcessOptions = {}): IElytraProcess {

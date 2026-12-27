@@ -11,6 +11,7 @@ import { PathingCommandType } from '../../../src/api/process/PathingCommandType'
 import { COST_INF } from '../../../src/api/pathing/movement/ActionCosts'
 import { State } from '../../../src/process/elytra/ElytraState'
 import { ElytraBehavior } from '../../../src/process/elytra/ElytraBehavior'
+import { ElytraProcess } from '../../../src/process/ElytraProcess'
 import { PathingCommandContext } from '../../../src/utils/PathingCommandContext'
 import { TickEvent, TickType } from '../../../src/api/event/events/TickEvent'
 import { EventState } from '../../../src/api/event/events/type/EventState'
@@ -458,5 +459,42 @@ describe('ElytraProcess', () => {
     const stone = makeItem('stone', { component: { flightDuration: 1, explosions: [] } })
     expect(ElytraBehavior.isFireworks(stone)).toBe(false)
     expect(ElytraBehavior.getFireworkBoost(stone)).toBe(1)
+  })
+
+  it('registers a game-event listener adapter that does not feed TickEvent into onTick(calcFailed, safe)', async () => {
+    const harness = makeHarness()
+    const { world, eventBus, control, host, player } = harness
+    world.loadChunk(0, 0)
+    world.setBlock(0, 0, 0, NETHERRACK)
+    const process = createProcessIn(harness, { createWorker: syntheticWorker().createWorker })
+    process.pathTo(new GoalBlock(10, 64, 0))
+    await waitFor(() => process.getPath().length > 0)
+
+    expect(eventBus.listeners).toHaveLength(1)
+    const listener = eventBus.listeners[0]!
+    expect(listener).not.toBe(process)
+    expect(listener.onTick).toBeUndefined()
+    // Upstream ElytraProcess inherits the no-op IGameEventListener#onTick(TickEvent) default
+    // alongside its process onTick(boolean, boolean). Before the adapter, the registered
+    // listener was the process itself, so a TickEvent object arrived as the truthy calcFailed
+    // argument and immediately lost control with the auto-jump failure message.
+    listener.onTick?.(new TickEvent(EventState.PRE, TickType.IN, 0))
+    expect(process.isActive()).toBe(true)
+    expect(process.behavior).not.toBeNull()
+    expect(host.logs.some(log => log.message === ElytraProcess.AUTO_JUMP_FAILURE_MSG)).toBe(false)
+
+    // The adapter still forwards events ElytraProcess does override: onPostTick refreshes the
+    // nearest path node only while this process is in control.
+    const behavior = process.behavior!
+    player.pos = new Vec3(10.5, 64, 0.5)
+    behavior.pathManager.playerNear = 0
+    control.inControl = null
+    listener.onPostTick?.(new TickEvent(EventState.POST, TickType.IN, 0))
+    expect(behavior.pathManager.getNear()).toBe(0)
+    control.inControl = process
+    behavior.pathManager.playerNear = 0
+    listener.onPostTick?.(new TickEvent(EventState.POST, TickType.IN, 0))
+    expect(behavior.pathManager.getNear()).toBe(1)
+    process.onLostControl()
   })
 })
