@@ -32,12 +32,24 @@ import { MovementOption } from './MovementOption'
 import { Ternary } from '../precompute/Ternary'
 import { COST_INF } from '../../api/pathing/movement/ActionCosts'
 import {
+  avoidWalkingInto as semanticsAvoidWalkingInto,
+  fluidAmount as semanticsFluidAmount,
+  isAmethystClusterBlock as semanticsIsAmethystClusterBlock,
+  isAzaleaBlock as semanticsIsAzaleaBlock,
   isBaseFireBlock,
   isBlockNormalCube as semanticsIsBlockNormalCube,
-  isWater as semanticsIsWater,
+  isBottomSlab as semanticsIsBottomSlab,
+  isCarpetBlock as semanticsIsCarpetBlock,
+  isCauldronBlockName as semanticsIsCauldronBlockName,
+  isFluidSource as semanticsIsFluidSource,
+  isInfestedBlockName as semanticsIsInfestedBlockName,
   isLava as semanticsIsLava,
+  isPathfindableLand as semanticsIsPathfindableLand,
+  isShulkerBoxBlock as semanticsIsShulkerBoxBlock,
+  isSkullBlockName as semanticsIsSkullBlockName,
+  isWater as semanticsIsWater,
   isWaterloggedSolidTop as semanticsIsWaterloggedSolidTop,
-  isBottomSlab as semanticsIsBottomSlab
+  possiblyFlowing as semanticsPossiblyFlowing
 } from '../../utils/BlockSemantics'
 import type { CalculationContext } from './CalculationContext'
 import { selectThrowawayForLocation } from './InventoryHelper'
@@ -49,7 +61,7 @@ export enum PlaceResult {
   NO_OPTION = 'NO_OPTION'
 }
 
-const DEFAULT_SETTINGS = new Settings()
+const FALLBACK_CTX_SETTINGS = new Settings()
 
 const DIRECTION_VALUES: readonly Direction[] = Direction.values()
 
@@ -68,7 +80,7 @@ function normalizeName (name: string): string {
 }
 
 function settingsForCtx (ctx: IPlayerContext): Settings {
-  return ctx.settings?.() ?? DEFAULT_SETTINGS
+  return ctx.settings?.() ?? FALLBACK_CTX_SETTINGS
 }
 
 function bsiForCtx (ctx: IPlayerContext): BlockStateInterface {
@@ -86,6 +98,10 @@ function isBsi (x: unknown): x is BlockStateInterface {
   return typeof x === 'object' && x !== null && typeof (x as BlockStateInterface).get0 === 'function'
 }
 
+function isSettings (x: unknown): x is Settings {
+  return typeof x === 'object' && x !== null && 'allSettings' in x && 'blocksToAvoid' in x
+}
+
 // ---------------------------------------------------------------------------
 // 1.21.4 vanilla block-class membership (name based)
 // ---------------------------------------------------------------------------
@@ -93,16 +109,6 @@ function isBsi (x: unknown): x is BlockStateInterface {
 // BlockSetType#canOpenByHand(): true for all wooden and copper doors, false for iron.
 const NON_WOODEN_DOORS = new Set(['iron_door'])
 
-// AbstractSkullBlock is the superclass of both floor SkullBlock and WallSkullBlock.
-const ALL_SKULL_NAMES = new Set([
-  'skeleton_skull', 'skeleton_wall_skull',
-  'wither_skeleton_skull', 'wither_skeleton_wall_skull',
-  'player_head', 'player_wall_head',
-  'zombie_head', 'zombie_wall_head',
-  'creeper_head', 'creeper_wall_head',
-  'dragon_head', 'dragon_wall_head',
-  'piglin_head', 'piglin_wall_head'
-])
 // SkullBlock (extends AbstractSkullBlock): floor skulls/heads only; wall variants extend
 // AbstractSkullBlock directly and are NOT instanceof SkullBlock (upstream quirk).
 const SKULL_BLOCK_NAMES = new Set([
@@ -110,12 +116,7 @@ const SKULL_BLOCK_NAMES = new Set([
   'zombie_head', 'creeper_head', 'dragon_head', 'piglin_head'
 ])
 
-const AMETHYST_CLUSTER_NAMES = new Set([
-  'amethyst_cluster', 'large_amethyst_bud', 'medium_amethyst_bud', 'small_amethyst_bud'
-])
-const AZALEA_NAMES = new Set(['azalea', 'flowering_azalea'])
 const WATERLILY_NAMES = new Set(['lily_pad'])
-const CAULDRON_NAMES = new Set(['cauldron', 'water_cauldron', 'lava_cauldron', 'powder_snow_cauldron'])
 
 // FallingBlock subclasses in 1.21.4: AnvilBlock, ColoredFallingBlock (sand/red_sand/gravel),
 // ConcretePowderBlock (16 colours), DragonEggBlock.
@@ -144,99 +145,6 @@ const REPLACEABLE_NAMES = new Set([
 const CLIMBABLE_NAMES = new Set([
   'ladder', 'vine', 'weeping_vines', 'weeping_vines_plant', 'twisting_vines', 'twisting_vines_plant'
 ])
-
-const INFESTED_NAMES = new Set([
-  'infested_stone', 'infested_cobblestone', 'infested_stone_bricks',
-  'infested_mossy_stone_bricks', 'infested_cracked_stone_bricks',
-  'infested_chiseled_stone_bricks', 'infested_deepslate'
-])
-
-// Block.isShapeFullBlock(collisionShape): voxel occupancy equals the full unit cube.
-function fullCollisionShape (state: BlockState): boolean {
-  const shapes = state.getShapes()
-  if (shapes.length === 0) return false
-  const EPS = 1e-7
-  const xs: number[] = []
-  const ys: number[] = []
-  const zs: number[] = []
-  for (const raw of shapes) {
-    xs.push(raw[0]!, raw[3]!)
-    ys.push(raw[1]!, raw[4]!)
-    zs.push(raw[2]!, raw[5]!)
-  }
-  const sortedUnique = (arr: number[]): number[] => {
-    arr.sort((a, b) => a - b)
-    const out: number[] = []
-    for (const v of arr) {
-      if (out.length === 0 || Math.abs(v - out[out.length - 1]!) > EPS) out.push(v)
-    }
-    return out
-  }
-  const ux = sortedUnique(xs)
-  const uy = sortedUnique(ys)
-  const uz = sortedUnique(zs)
-  if (ux.length < 2 || uy.length < 2 || uz.length < 2) return false
-  if (Math.abs(ux[0]!) > EPS || Math.abs(ux[ux.length - 1]! - 1) > EPS) return false
-  if (Math.abs(uy[0]!) > EPS || Math.abs(uy[uy.length - 1]! - 1) > EPS) return false
-  if (Math.abs(uz[0]!) > EPS || Math.abs(uz[uz.length - 1]! - 1) > EPS) return false
-  const idx = (coords: number[], value: number): number => coords.findIndex(c => Math.abs(c - value) <= EPS)
-  const nx = ux.length - 1
-  const ny = uy.length - 1
-  const nz = uz.length - 1
-  const grid = new Uint8Array(nx * ny * nz)
-  for (const raw of shapes) {
-    const x1 = idx(ux, raw[0]!); const y1 = idx(uy, raw[1]!); const z1 = idx(uz, raw[2]!)
-    const x2 = idx(ux, raw[3]!); const y2 = idx(uy, raw[4]!); const z2 = idx(uz, raw[5]!)
-    if (x1 < 0 || y1 < 0 || z1 < 0 || x2 < 0 || y2 < 0 || z2 < 0) return false
-    for (let y = y1; y < y2; y++) {
-      for (let z = z1; z < z2; z++) {
-        for (let x = x1; x < x2; x++) grid[(y * nz + z) * nx + x] = 1
-      }
-    }
-  }
-  for (let i = 0; i < grid.length; i++) if (grid[i] !== 1) return false
-  return true
-}
-
-/**
- * Vanilla 1.21.4 BlockState#isPathfindable(PathComputationType.LAND) for the block-state-only
- * path. Mirrors BlockSemantics's private helper (Task 4 bytecode reconstruction); kept here so
- * MovementHelper can evaluate the Ternary predicates with arbitrary settings.
- */
-function isPathfindableLand (state: BlockState): boolean {
-  const name = state.getName()
-  if (name === 'powder_snow') return true
-  if (name === 'water') return true
-  if (name === 'lava') return false
-  if (name.endsWith('_door')) return state.getValue('open') === true
-  if (name.endsWith('_fence_gate')) return state.getValue('open') === true
-  if (name.endsWith('_trapdoor')) return state.getValue('open') === true
-  if (name === 'snow') return Number(state.getValue('layers') ?? 1) < 5
-  if (
-    name.endsWith('_slab') || name.endsWith('_stairs') || name.endsWith('_fence') ||
-    name.endsWith('_wall') || name.endsWith('_pane') || name === 'iron_bars' ||
-    CAULDRON_NAMES.has(name) || name.endsWith('_bed') || name.endsWith('candle_cake') ||
-    name.endsWith('_wall_hanging_sign') || name === 'flower_pot' || name.startsWith('potted_') ||
-    name === 'anvil' || name === 'chipped_anvil' || name === 'damaged_anvil' ||
-    AZALEA_NAMES.has(name) || name === 'bamboo' || name === 'bell' || name === 'brewing_stand' ||
-    name === 'cactus' || name === 'cake' || name === 'campfire' || name === 'soul_campfire' ||
-    name === 'chain' || name === 'chest' || name === 'trapped_chest' ||
-    name === 'chorus_plant' || name === 'cocoa' || name === 'composter' ||
-    name === 'conduit' || name === 'decorated_pot' || name === 'dirt_path' ||
-    name === 'dragon_egg' || name === 'enchanting_table' || name === 'end_portal_frame' ||
-    name === 'ender_chest' || name === 'farmland' || name === 'grindstone' ||
-    name === 'heavy_core' || name === 'hopper' || name === 'lantern' || name === 'soul_lantern' ||
-    name === 'lectern' || name === 'mud' || name === 'pointed_dripstone' ||
-    name === 'respawn_anchor' || name === 'end_rod' || name === 'lightning_rod' ||
-    name === 'sculk_sensor' || name === 'calibrated_sculk_sensor' || name === 'sea_pickle' ||
-    name === 'sniffer_egg' || name === 'soul_sand' || name === 'stonecutter' ||
-    name === 'moving_piston' || name === 'piston' || name === 'sticky_piston' ||
-    name === 'piston_head' || ALL_SKULL_NAMES.has(name)
-  ) {
-    return false
-  }
-  return !fullCollisionShape(state)
-}
 
 export class MovementHelper {
   static readonly PlaceResult = PlaceResult
@@ -312,8 +220,7 @@ export class MovementHelper {
   }
 
   static isCarpet (block: BlockLike): boolean {
-    const name = blockName(block)
-    return name.endsWith('_carpet') && name !== 'pale_moss_carpet'
+    return semanticsIsCarpetBlock(blockName(block))
   }
 
   static isSlab (block: BlockLike): boolean {
@@ -329,16 +236,15 @@ export class MovementHelper {
   }
 
   static isAzalea (block: BlockLike): boolean {
-    return AZALEA_NAMES.has(blockName(block))
+    return semanticsIsAzaleaBlock(blockName(block))
   }
 
   static isShulkerBox (block: BlockLike): boolean {
-    const name = blockName(block)
-    return name === 'shulker_box' || name.endsWith('_shulker_box')
+    return semanticsIsShulkerBoxBlock(blockName(block))
   }
 
   static isAmethystCluster (block: BlockLike): boolean {
-    return AMETHYST_CLUSTER_NAMES.has(blockName(block))
+    return semanticsIsAmethystClusterBlock(blockName(block))
   }
 
   static isStainedGlass (block: BlockLike): boolean {
@@ -346,7 +252,7 @@ export class MovementHelper {
   }
 
   static isAbstractSkull (block: BlockLike): boolean {
-    return ALL_SKULL_NAMES.has(blockName(block))
+    return semanticsIsSkullBlockName(blockName(block))
   }
 
   static isSkullBlock (block: BlockLike): boolean {
@@ -354,7 +260,7 @@ export class MovementHelper {
   }
 
   static isCauldron (block: BlockLike): boolean {
-    return CAULDRON_NAMES.has(blockName(block))
+    return semanticsIsCauldronBlockName(blockName(block))
   }
 
   static isWaterlily (block: BlockLike): boolean {
@@ -386,33 +292,16 @@ export class MovementHelper {
   }
 
   static isFluidSource (state: BlockState): boolean {
-    if (state.getFluidState().isEmpty()) return false
-    const name = state.getName()
-    if (name === 'water' || name === 'lava') {
-      return Number(state.getValue('level') ?? 0) === 0
-    }
-    // waterlogged blocks and water plants (seagrass/kelp/bubble_column) hold source water
-    return true
-  }
-
-  private static fluidAmount (state: BlockState): number {
-    if (state.getFluidState().isEmpty()) return 0
-    const name = state.getName()
-    if (name === 'water' || name === 'lava') {
-      const level = Number(state.getValue('level') ?? 0)
-      if (level <= 0 || level >= 8) return 8
-      return 8 - level
-    }
-    return 8
+    return semanticsIsFluidSource(state)
   }
 
   static possiblyFlowing (state: BlockState): boolean {
-    return !state.getFluidState().isEmpty() && MovementHelper.fluidAmount(state) !== 8
+    return semanticsPossiblyFlowing(state)
   }
 
   static isFlowing (x: number, y: number, z: number, state: BlockState, bsi: BlockStateInterface): boolean {
     if (state.getFluidState().isEmpty()) return false
-    if (MovementHelper.fluidAmount(state) !== 8) return true
+    if (semanticsFluidAmount(state) !== 8) return true
     return MovementHelper.possiblyFlowing(bsi.get0(x + 1, y, z)) ||
       MovementHelper.possiblyFlowing(bsi.get0(x - 1, y, z)) ||
       MovementHelper.possiblyFlowing(bsi.get0(x, y, z + 1)) ||
@@ -432,7 +321,7 @@ export class MovementHelper {
   // -------------------------------------------------------------------------
 
   static avoidBreaking (context: CalculationContext, x: number, y: number, z: number, state: BlockState): boolean
-  static avoidBreaking (bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings?: Settings): boolean
+  static avoidBreaking (bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings: Settings): boolean
   static avoidBreaking (
     first: CalculationContext | BlockStateInterface, x: number, y: number, z: number, state: BlockState, settingsArg?: Settings
   ): boolean {
@@ -448,14 +337,17 @@ export class MovementHelper {
         MovementHelper.avoidAdjacentBreaking(bsi, x, y, z - 1, false, context.settings)
     }
     const bsi = first
-    const settings = settingsArg ?? DEFAULT_SETTINGS
+    if (!isSettings(settingsArg)) {
+      throw new Error('MovementHelper.avoidBreaking(bsi, ...) requires an explicit Settings argument')
+    }
+    const settings = settingsArg
     if (!bsi.worldBorder.canPlaceAt(x, z)) {
       return true
     }
     const block = state.getBlock()
     return settings.blocksToDisallowBreaking.value.some(name => normalizeName(name) === block.name) ||
       block.name === 'ice' // ice becomes water, and water can mess up the path
-      || INFESTED_NAMES.has(block.name)
+      || semanticsIsInfestedBlockName(block.name)
       || MovementHelper.avoidAdjacentBreaking(bsi, x, y + 1, z, true, settings)
       || MovementHelper.avoidAdjacentBreaking(bsi, x + 1, y, z, false, settings)
       || MovementHelper.avoidAdjacentBreaking(bsi, x - 1, y, z, false, settings)
@@ -464,7 +356,7 @@ export class MovementHelper {
   }
 
   static avoidAdjacentBreaking (
-    bsi: BlockStateInterface, x: number, y: number, z: number, directlyAbove: boolean, settings: Settings = DEFAULT_SETTINGS
+    bsi: BlockStateInterface, x: number, y: number, z: number, directlyAbove: boolean, settings: Settings
   ): boolean {
     const state = bsi.get0(x, y, z)
     const block = state.getBlock()
@@ -492,31 +384,42 @@ export class MovementHelper {
   // -------------------------------------------------------------------------
 
   static canWalkThrough (ctx: IPlayerContext, pos: BlockPos): boolean
-  static canWalkThrough (bsi: BlockStateInterface, x: number, y: number, z: number, state?: BlockState, settings?: Settings): boolean
+  static canWalkThrough (bsi: BlockStateInterface, x: number, y: number, z: number, settings: Settings): boolean
+  static canWalkThrough (bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings: Settings): boolean
   static canWalkThrough (context: CalculationContext, x: number, y: number, z: number, state?: BlockState): boolean
   static canWalkThrough (
     first: IPlayerContext | BlockStateInterface | CalculationContext,
-    a: BlockPos | number, b?: number, c?: number, d?: BlockState, e?: Settings
+    a: BlockPos | number, b?: number, c?: number, d?: BlockState | Settings, e?: Settings
   ): boolean {
     if (isContext(first)) {
       const x = a as number
-      return first.precomputedData.canWalkThrough(first.bsi, x, b!, c!, d ?? first.get(x, b!, c!))
+      return first.precomputedData.canWalkThrough(first.bsi, x, b as number, c as number, (d as BlockState | undefined) ?? first.get(x, b as number, c as number))
     }
     if (isBsi(first)) {
       const x = a as number
-      const state = d ?? first.get0(x, b!, c!)
-      const settings = e ?? DEFAULT_SETTINGS
+      let state: BlockState
+      let settings: Settings
+      if (isSettings(d)) {
+        state = first.get0(x, b as number, c as number)
+        settings = d
+      } else {
+        if (!isSettings(e)) {
+          throw new Error('MovementHelper.canWalkThrough(bsi, ...) requires an explicit Settings argument')
+        }
+        state = d ?? first.get0(x, b as number, c as number)
+        settings = e
+      }
       const ternary = MovementHelper.canWalkThroughBlockState(state, settings)
       if (ternary === Ternary.YES) return true
       if (ternary === Ternary.NO) return false
-      return MovementHelper.canWalkThroughPosition(first, x, b!, c!, state, settings)
+      return MovementHelper.canWalkThroughPosition(first, x, b as number, c as number, state, settings)
     }
     const ctx = first
     const pos = a as BlockPos
-    return MovementHelper.canWalkThrough(bsiForCtx(ctx), pos.x, pos.y, pos.z, undefined, settingsForCtx(ctx))
+    return MovementHelper.canWalkThrough(bsiForCtx(ctx), pos.x, pos.y, pos.z, settingsForCtx(ctx))
   }
 
-  static canWalkThroughBlockState (state: BlockState, settings: Settings = DEFAULT_SETTINGS): Ternary {
+  static canWalkThroughBlockState (state: BlockState, settings: Settings): Ternary {
     const block = state.getBlock()
     const name = block.name
     if (state.isAir()) {
@@ -551,7 +454,7 @@ export class MovementHelper {
       return Ternary.MAYBE
     }
     if (!state.getFluidState().isEmpty()) {
-      if (MovementHelper.fluidAmount(state) !== 8) {
+      if (semanticsFluidAmount(state) !== 8) {
         return Ternary.NO
       } else {
         return Ternary.MAYBE
@@ -560,15 +463,15 @@ export class MovementHelper {
     if (MovementHelper.isCauldron(block)) {
       return Ternary.NO
     }
-    return isPathfindableLand(state) ? Ternary.YES : Ternary.NO
+    return semanticsIsPathfindableLand(state) ? Ternary.YES : Ternary.NO
   }
 
   static canWalkThroughPosition (
-    bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings: Settings = DEFAULT_SETTINGS
+    bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings: Settings
   ): boolean {
     const block = state.getBlock()
     if (MovementHelper.isCarpet(block)) {
-      return MovementHelper.canWalkOn(bsi, x, y - 1, z, undefined, settings)
+      return MovementHelper.canWalkOn(bsi, x, y - 1, z, settings)
     }
     if (state.getName() === 'snow') {
       if (!bsi.worldContainsLoadedChunk(x, z)) {
@@ -577,7 +480,7 @@ export class MovementHelper {
       if (Number(state.getValue('layers') ?? 0) >= 3) {
         return false
       }
-      return MovementHelper.canWalkOn(bsi, x, y - 1, z, undefined, settings)
+      return MovementHelper.canWalkOn(bsi, x, y - 1, z, settings)
     }
     if (!state.getFluidState().isEmpty()) {
       if (MovementHelper.isFlowing(x, y, z, state, bsi)) {
@@ -592,7 +495,7 @@ export class MovementHelper {
       }
       return state.getFluidState().isWater()
     }
-    return isPathfindableLand(state)
+    return semanticsIsPathfindableLand(state)
   }
 
   static fullyPassableBlockState (state: BlockState): Ternary {
@@ -609,7 +512,7 @@ export class MovementHelper {
       name === 'big_dripleaf' || MovementHelper.isAmethystCluster(block) || MovementHelper.isShulkerBox(block)) {
       return Ternary.NO
     }
-    return isPathfindableLand(state) ? Ternary.YES : Ternary.NO
+    return semanticsIsPathfindableLand(state) ? Ternary.YES : Ternary.NO
   }
 
   static fullyPassable (context: CalculationContext, x: number, y: number, z: number, state?: BlockState): boolean
@@ -631,7 +534,7 @@ export class MovementHelper {
   }
 
   static fullyPassablePosition (_bsi: BlockStateInterface, _x: number, _y: number, _z: number, state: BlockState): boolean {
-    return isPathfindableLand(state)
+    return semanticsIsPathfindableLand(state)
   }
 
   // -------------------------------------------------------------------------
@@ -685,18 +588,8 @@ export class MovementHelper {
   // avoidWalkingInto
   // -------------------------------------------------------------------------
 
-  static avoidWalkingInto (state: BlockState, settings: Settings = DEFAULT_SETTINGS): boolean {
-    const block = state.getBlock()
-    const name = block.name
-    return !state.getFluidState().isEmpty() ||
-      (name === 'magma_block' && !settings.allowWalkOnMagmaBlocks.value) ||
-      name === 'cactus' ||
-      name === 'sweet_berry_bush' ||
-      name === 'wither_rose' ||
-      isBaseFireBlock(state) ||
-      name === 'end_portal' ||
-      name === 'cobweb' ||
-      name === 'bubble_column'
+  static avoidWalkingInto (state: BlockState, settings: Settings): boolean {
+    return semanticsAvoidWalkingInto(state, settings.allowWalkOnMagmaBlocks.value)
   }
 
   // -------------------------------------------------------------------------
@@ -704,7 +597,8 @@ export class MovementHelper {
   // -------------------------------------------------------------------------
 
   static canWalkOn (ctx: IPlayerContext, pos: BlockPos, state?: BlockState): boolean
-  static canWalkOn (bsi: BlockStateInterface, x: number, y: number, z: number, state?: BlockState, settings?: Settings): boolean
+  static canWalkOn (bsi: BlockStateInterface, x: number, y: number, z: number, settings: Settings): boolean
+  static canWalkOn (bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings: Settings): boolean
   static canWalkOn (context: CalculationContext, x: number, y: number, z: number, state?: BlockState): boolean
   static canWalkOn (
     first: IPlayerContext | BlockStateInterface | CalculationContext,
@@ -716,8 +610,18 @@ export class MovementHelper {
     }
     if (isBsi(first)) {
       const x = a as number
-      const state = (d as BlockState | undefined) ?? first.get0(x, b as number, c as number)
-      const settings = (e as Settings | undefined) ?? DEFAULT_SETTINGS
+      let state: BlockState
+      let settings: Settings
+      if (isSettings(d)) {
+        state = first.get0(x, b as number, c as number)
+        settings = d
+      } else {
+        if (!isSettings(e)) {
+          throw new Error('MovementHelper.canWalkOn(bsi, ...) requires an explicit Settings argument')
+        }
+        state = (d as BlockState | undefined) ?? first.get0(x, b as number, c as number)
+        settings = e
+      }
       const ternary = MovementHelper.canWalkOnBlockState(state, settings)
       if (ternary === Ternary.YES) return true
       if (ternary === Ternary.NO) return false
@@ -725,10 +629,12 @@ export class MovementHelper {
     }
     const ctx = first
     const pos = a as BlockPos
-    return MovementHelper.canWalkOn(bsiForCtx(ctx), pos.x, pos.y, pos.z, b as BlockState | undefined, settingsForCtx(ctx))
+    const bsi = bsiForCtx(ctx)
+    const state = (b as BlockState | undefined) ?? bsi.get0(pos.x, pos.y, pos.z)
+    return MovementHelper.canWalkOn(bsi, pos.x, pos.y, pos.z, state, settingsForCtx(ctx))
   }
 
-  static canWalkOnBlockState (state: BlockState, settings: Settings = DEFAULT_SETTINGS): Ternary {
+  static canWalkOnBlockState (state: BlockState, settings: Settings): Ternary {
     const block = state.getBlock()
     const name = block.name
     if (MovementHelper.isBlockNormalCube(state) &&
@@ -773,7 +679,7 @@ export class MovementHelper {
   }
 
   static canWalkOnPosition (
-    bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings: Settings = DEFAULT_SETTINGS
+    bsi: BlockStateInterface, x: number, y: number, z: number, state: BlockState, settings: Settings
   ): boolean {
     const block = state.getBlock()
     if (MovementHelper.isWater(state)) {

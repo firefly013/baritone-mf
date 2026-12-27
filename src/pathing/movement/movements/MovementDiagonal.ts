@@ -323,7 +323,7 @@ export class MovementDiagonal extends Movement {
     const result: BlockPos[] = []
     for (let i = 4; i < 6; i++) {
       const pos = this.positionsToBreak[i]!
-      if (!MovementHelper.canWalkThrough(bsi, pos.x, pos.y, pos.z, undefined, this.baritone.settings())) {
+      if (!MovementHelper.canWalkThrough(bsi, pos.x, pos.y, pos.z, this.baritone.settings())) {
         result.push(pos)
       }
     }
@@ -338,7 +338,7 @@ export class MovementDiagonal extends Movement {
     const result: BlockPos[] = []
     for (let i = 0; i < 4; i++) {
       const pos = this.positionsToBreak[i]!
-      if (!MovementHelper.canWalkThrough(bsi, pos.x, pos.y, pos.z, undefined, this.baritone.settings())) {
+      if (!MovementHelper.canWalkThrough(bsi, pos.x, pos.y, pos.z, this.baritone.settings())) {
         result.push(pos)
       }
     }

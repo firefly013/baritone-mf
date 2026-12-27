@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { Vec3 } from 'vec3'
 import { Settings } from '../../../src/api/Settings'
 import { BetterBlockPos } from '../../../src/api/utils/BetterBlockPos'
 import { Direction } from '../../../src/api/utils/Direction'
 import { MovementStatus } from '../../../src/api/pathing/movement/MovementStatus'
 import { BlockState } from '../../../src/utils/BlockState'
+import { Input } from '../../../src/api/utils/input/Input'
+import { BlockHitResult } from '../../../src/api/utils/HitResult'
+import { BlockPos } from '../../../src/api/utils/BlockPos'
 import {
   COST_INF,
   CENTER_AFTER_FALL_COST,
@@ -231,6 +235,37 @@ describe('MovementDescend / MovementFall', () => {
     movement.forceSafeMode()
     expect(movement.safeMode()).toBe(true)
     expect(ctx.player().getInventory().selected).toBe(0)
+  })
+
+  it('refuses a water bucket fall when the landing block accepts water (waterlogged)', () => {
+    const player = new TestPlayer({ items: [item('water_bucket')] })
+    const w = new TestWorld()
+    w.set(0, 3, 0, 'stone')
+    w.set(1, -1, 0, BlockState.fromName('oak_slab', { type: 'top', waterlogged: true }))
+    const e = env({ world: w, player })
+    const fall = new MovementFall(e.baritone, new BetterBlockPos(0, 4, 0), new BetterBlockPos(1, 0, 0))
+    expect(fall.calculateCost(e.context)).toBe(COST_INF)
+  })
+
+  it('updateState selects the water bucket and right-clicks while falling toward a bucket-needed drop', () => {
+    const player = new TestPlayer({
+      pos: { x: 1.5, y: 2.5, z: 0.5 },
+      onGround: false,
+      items: [item('dirt'), item('water_bucket')]
+    })
+    const e = env({ player })
+    e.world.set(0, 3, 0, 'stone')
+    e.world.set(1, -1, 0, 'stone')
+    e.ctx.objectLook = new BlockHitResult(new Vec3(1, 0, 0), Direction.UP, new BlockPos(1, -1, 0), false)
+    const fall = new MovementFall(e.baritone, new BetterBlockPos(0, 4, 0), new BetterBlockPos(1, 0, 0))
+    expect(fall.update()).toBe(MovementStatus.RUNNING)
+    expect(player.getInventory().selected).toBe(1)
+    const hooks = e.baritone as unknown as {
+      _inputs: Map<Input, boolean>
+      _lookTargets: { rotation: { getPitch(): number } }[]
+    }
+    expect(hooks._inputs.get(Input.CLICK_RIGHT)).toBe(true)
+    expect(hooks._lookTargets[hooks._lookTargets.length - 1]!.rotation.getPitch()).toBeCloseTo(90, 5)
   })
 
   it('MovementFall safeToCancel is true only at src or when not running', () => {
@@ -461,6 +496,34 @@ describe('MovementParkour', () => {
     expect(movement.getDest().equals(new BetterBlockPos(3, 0, 0))).toBe(true)
     expect(movement.calculateCost(e.context)).toBeCloseTo(WALK_ONE_BLOCK_COST * 3 + 2, 10)
     expect(movement.safeToCancel()).toBe(true)
+  })
+
+  it('prices a parkour place jump when allowParkourPlace and a throwaway block are available', () => {
+    const settings = new Settings()
+    settings.allowParkour.value = true
+    settings.allowParkourPlace.value = true
+    const e = env({ settings, player: new TestPlayer({ items: [item('dirt')] }) })
+    e.world.set(0, -1, 0, 'stone')
+    e.world.set(4, -2, 0, 'stone') // face beneath the planned landing block (4, -1, 0)
+    const res = new MutableMoveResult()
+    MovementParkour.cost(e.context, 0, 0, 0, Direction.EAST, res)
+    expect([res.x, res.y, res.z]).toEqual([4, 0, 0])
+    expect(res.cost).toBeCloseTo(
+      SPRINT_ONE_BLOCK_COST * 4 + settings.blockPlacementPenalty.value + 2,
+      10
+    )
+    const movement = MovementParkour.cost(e.context, new BetterBlockPos(0, 0, 0), Direction.EAST)
+    expect(movement.getDest().equals(new BetterBlockPos(4, 0, 0))).toBe(true)
+    expect(movement.calculateCost(e.context)).toBeCloseTo(res.cost, 10)
+
+    const noPlaceSettings = new Settings()
+    noPlaceSettings.allowParkour.value = true
+    const eNoPlace = env({ settings: noPlaceSettings, player: new TestPlayer({ items: [item('dirt')] }) })
+    eNoPlace.world.set(0, -1, 0, 'stone')
+    eNoPlace.world.set(4, -2, 0, 'stone')
+    const resNo = new MutableMoveResult()
+    MovementParkour.cost(eNoPlace.context, 0, 0, 0, Direction.EAST, resNo)
+    expect(resNo.cost).toBe(COST_INF)
   })
 
   it('updateState marks UNREACHABLE when the player has fallen below src', () => {

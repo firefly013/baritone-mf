@@ -9,7 +9,7 @@ import { RotationUtils } from '../../../utils/RotationUtils'
 import { VecUtils } from '../../../utils/VecUtils'
 import { Input } from '../../../api/utils/input/Input'
 import { BlockStateInterface } from '../../../utils/BlockStateInterface'
-import { Movement } from '../Movement'
+import { Movement, validPositionSet } from '../Movement'
 import { MovementHelper } from '../MovementHelper'
 import { MovementState, MovementTarget } from '../MovementState'
 import type { CalculationContext } from '../CalculationContext'
@@ -27,7 +27,7 @@ export class MovementPillar extends Movement {
   }
 
   protected override calculateValidPositions (): Set<BetterBlockPos> {
-    return new Set([this.src, this.dest])
+    return validPositionSet(this.src, this.dest)
   }
 
   static cost (context: CalculationContext, x: number, y: number, z: number): number {

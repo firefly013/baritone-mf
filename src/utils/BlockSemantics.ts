@@ -46,29 +46,44 @@ const EPS = 1e-7
 // Matches VoxelShape#calculateFace's POSITIVE slice search literal.
 const FACE_SEARCH_POSITION = 0.9999999
 
+const INFESTED_BLOCK_NAMES = new Set([
+  'infested_stone', 'infested_cobblestone', 'infested_stone_bricks',
+  'infested_mossy_stone_bricks', 'infested_cracked_stone_bricks',
+  'infested_chiseled_stone_bricks', 'infested_deepslate'
+])
+
 export function isBaseFireBlock (state: BlockState): boolean {
   return BASE_FIRE_BLOCKS.has(state.getName())
 }
 
-function isShulkerBoxBlock (name: string): boolean {
+export function isShulkerBoxBlock (name: string): boolean {
   return name === 'shulker_box' || name.endsWith('_shulker_box')
 }
 
-function isAmethystClusterBlock (name: string): boolean {
+export function isAmethystClusterBlock (name: string): boolean {
   return AMETHYST_CLUSTER_BLOCKS.has(name)
 }
 
-function isAzaleaBlock (name: string): boolean {
+export function isAzaleaBlock (name: string): boolean {
   return AZALEA_BLOCKS.has(name)
 }
 
-function isCarpetBlock (name: string): boolean {
+export function isCarpetBlock (name: string): boolean {
   // CarpetBlock + WoolCarpetBlock; MossyCarpetBlock (pale_moss_carpet) is not a CarpetBlock.
   return name.endsWith('_carpet') && name !== 'pale_moss_carpet'
 }
 
-function isCauldronBlockName (name: string): boolean {
+export function isCauldronBlockName (name: string): boolean {
   return name === 'cauldron' || name.endsWith('_cauldron')
+}
+
+export function isSkullBlockName (name: string): boolean {
+  // AbstractSkullBlock: includes both floor SkullBlock and wall skull states.
+  return SKULL_BLOCKS.has(name)
+}
+
+export function isInfestedBlockName (name: string): boolean {
+  return INFESTED_BLOCK_NAMES.has(name)
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +228,11 @@ function isShapeFullBlockState (state: BlockState): boolean {
   return result
 }
 
+/** Block.isShapeFullBlock on the state's collision shape (cached). */
+export function isCollisionShapeFullBlock (state: BlockState): boolean {
+  return isShapeFullBlockState(state)
+}
+
 // ---------------------------------------------------------------------------
 // Fluid predicates
 // ---------------------------------------------------------------------------
@@ -235,15 +255,30 @@ export function isAir (state: BlockState): boolean {
  * falling fluid state (LiquidBlock maps Math.min(level, 8), amount 8).
  * Waterlogged blocks and water plants are always source blocks.
  */
-export function possiblyFlowing (state: BlockState): boolean {
-  const fluid = state.getFluidState()
-  if (fluid.isEmpty()) return false
+export function fluidAmount (state: BlockState): number {
+  if (state.getFluidState().isEmpty()) return 0
   const name = state.getName()
   if (name === 'water' || name === 'lava') {
     const level = Number(state.getValue('level') ?? 0)
-    return level > 0 && level < 8
+    if (level <= 0 || level >= 8) return 8
+    return 8 - level
   }
-  return false
+  // waterlogged blocks and water plants hold amount-8 source fluid
+  return 8
+}
+
+export function possiblyFlowing (state: BlockState): boolean {
+  return !state.getFluidState().isEmpty() && fluidAmount(state) !== 8
+}
+
+/** FluidState#isSource(): source water/lava (level 0) or source-held water blocks/plants. */
+export function isFluidSource (state: BlockState): boolean {
+  if (state.getFluidState().isEmpty()) return false
+  const name = state.getName()
+  if (name === 'water' || name === 'lava') {
+    return Number(state.getValue('level') ?? 0) === 0
+  }
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -339,7 +374,7 @@ export function isAirOrPlant (state: BlockState): boolean {
  * !Block.isShapeFullBlock(collisionShape); classes that override it to false
  * (or to a property check) are listed here.
  */
-function isPathfindableLand (state: BlockState): boolean {
+export function isPathfindableLand (state: BlockState): boolean {
   const name = state.getName()
 
   // PowderSnowBlock overrides isPathfindable to always true.

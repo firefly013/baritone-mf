@@ -28,18 +28,18 @@ describe('MovementHelper block state predicates', () => {
     expect(MovementHelper.fullyPassableBlockState(b('air'))).toBe(Ternary.YES)
     expect(MovementHelper.fullyPassableBlockState(b('stone'))).toBe(Ternary.NO)
     expect(MovementHelper.fullyPassableBlockState(b('water'))).toBe(Ternary.NO)
-    expect(MovementHelper.canWalkThroughBlockState(b('air'))).toBe(Ternary.YES)
-    expect(MovementHelper.canWalkThroughBlockState(b('stone'))).toBe(Ternary.NO)
-    expect(MovementHelper.canWalkThroughBlockState(b('water'))).toBe(Ternary.MAYBE)
-    expect(MovementHelper.canWalkThroughBlockState(b('water', { level: 1 }))).toBe(Ternary.NO)
-    expect(MovementHelper.canWalkOnBlockState(b('stone'))).toBe(Ternary.YES)
-    expect(MovementHelper.canWalkOnBlockState(b('water'))).toBe(Ternary.MAYBE)
+    expect(MovementHelper.canWalkThroughBlockState(b('air'), new Settings())).toBe(Ternary.YES)
+    expect(MovementHelper.canWalkThroughBlockState(b('stone'), new Settings())).toBe(Ternary.NO)
+    expect(MovementHelper.canWalkThroughBlockState(b('water'), new Settings())).toBe(Ternary.MAYBE)
+    expect(MovementHelper.canWalkThroughBlockState(b('water', { level: 1 }), new Settings())).toBe(Ternary.NO)
+    expect(MovementHelper.canWalkOnBlockState(b('stone'), new Settings())).toBe(Ternary.YES)
+    expect(MovementHelper.canWalkOnBlockState(b('water'), new Settings())).toBe(Ternary.MAYBE)
     expect(MovementHelper.isBottomSlab(b('oak_slab', { type: 'bottom' }))).toBe(true)
     expect(MovementHelper.isBottomSlab(b('oak_slab', { type: 'top' }))).toBe(false)
     expect(MovementHelper.isClimbable(b('ladder').getBlock())).toBe(true)
     expect(MovementHelper.isClimbable(b('stone').getBlock())).toBe(false)
-    expect(MovementHelper.avoidWalkingInto(b('cactus'))).toBe(true)
-    expect(MovementHelper.avoidWalkingInto(b('stone'))).toBe(false)
+    expect(MovementHelper.avoidWalkingInto(b('cactus'), new Settings())).toBe(true)
+    expect(MovementHelper.avoidWalkingInto(b('stone'), new Settings())).toBe(false)
   })
 
   it('handles waterlogged solid tops through PrecomputedData/CalculationContext', () => {
@@ -68,7 +68,7 @@ describe('MovementHelper block state predicates', () => {
     const bsi = new BlockStateInterface(new TestWorld(), null)
     const pcd = PrecomputedData.forCurrentSettings(settings)
     const bottom = b('oak_slab', { type: 'bottom' })
-    expect(MovementHelper.canWalkOnBlockState(b('oak_slab', { type: 'bottom' }))).toBe(Ternary.YES) // default settings
+    expect(MovementHelper.canWalkOnBlockState(b('oak_slab', { type: 'bottom' }), new Settings())).toBe(Ternary.YES) // default settings
     expect(pcd.canWalkOn(bsi, 0, 0, 0, bottom)).toBe(false)
     // different Settings instance keeps default table
     expect(PrecomputedData.forCurrentSettings(new Settings()).canWalkOn(bsi, 0, 0, 0, bottom)).toBe(true)
@@ -96,8 +96,8 @@ describe('MovementHelper block state predicates', () => {
     world.set(1, 0, 0, b('water'))
     const bsi = new BlockStateInterface(world, null)
     const water = b('water')
-    expect(MovementHelper.canWalkOnPosition(bsi, 0, 0, 0, water)).toBe(true) // water above, jesus off
-    expect(MovementHelper.canWalkOnPosition(bsi, 1, 0, 0, water)).toBe(false) // no water above
+    expect(MovementHelper.canWalkOnPosition(bsi, 0, 0, 0, water, new Settings())).toBe(true) // water above, jesus off
+    expect(MovementHelper.canWalkOnPosition(bsi, 1, 0, 0, water, new Settings())).toBe(false) // no water above
     const settings = new Settings()
     settings.assumeWalkOnWater.value = true
     expect(MovementHelper.canWalkOnPosition(bsi, 0, 0, 0, water, settings)).toBe(false)
@@ -110,8 +110,8 @@ describe('MovementHelper block state predicates', () => {
     world.set(1, 0, 0, b('water'))
     world.set(1, 1, 0, b('water'))
     const bsi = new BlockStateInterface(world, null)
-    expect(MovementHelper.canWalkThroughPosition(bsi, 0, 0, 0, b('water'))).toBe(true)
-    expect(MovementHelper.canWalkThroughPosition(bsi, 1, 0, 0, b('water'))).toBe(false)
+    expect(MovementHelper.canWalkThroughPosition(bsi, 0, 0, 0, b('water'), new Settings())).toBe(true)
+    expect(MovementHelper.canWalkThroughPosition(bsi, 1, 0, 0, b('water'), new Settings())).toBe(false)
   })
 })
 
