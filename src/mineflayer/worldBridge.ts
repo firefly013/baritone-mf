@@ -10,9 +10,24 @@ import { EventState } from '../api/event/events/type/EventState'
 import { BlockPos } from '../api/utils/BlockPos'
 import { Pair } from '../api/utils/Pair'
 
+export interface ChunkSectionDataLike {
+  get(index: number): number
+  /** SingleValueContainer holds one constant state id for the whole section. */
+  value?: number
+  /** IndirectPaletteContainer exposes its local palette; DirectPaletteContainer does not. */
+  palette?: readonly number[]
+}
+
+export interface ChunkSectionLike {
+  data?: ChunkSectionDataLike
+  isEmpty?(): boolean
+  solidBlockCount?: number
+}
+
 export interface ColumnLike {
   minY?: number
   worldHeight?: number
+  sections?: readonly (ChunkSectionLike | null | undefined)[]
   getBlockStateId(pos: Vec3): number
 }
 
@@ -24,9 +39,43 @@ function getColumnSource (bot: Bot): WorldColumnSource {
   return (bot.world as unknown as WorldColumnSource)
 }
 
+const SECTION_VOLUME = 16 * 16 * 16
+const AIR_STATE_ID = BlockState.fromStateId(0).stateId
+
+function hasFastSections (column: ColumnLike): column is ColumnLike & { sections: readonly (ChunkSectionLike | null | undefined)[] } {
+  const sections = column.sections
+  if (!Array.isArray(sections)) {
+    return false
+  }
+  for (const section of sections) {
+    if (section === null || section === undefined) continue
+    if (section.data === undefined || typeof section.data.get !== 'function') {
+      return false
+    }
+  }
+  return true
+}
+
+function sectionIsEmpty (section: ChunkSectionLike): boolean {
+  if (typeof section.isEmpty === 'function') {
+    return section.isEmpty()
+  }
+  return section.solidBlockCount === 0
+}
+
+function isSingleValueData (data: ChunkSectionDataLike): boolean {
+  return typeof data.value === 'number' && data.palette === undefined
+}
+
 /**
  * Capture a full chunk column as a ChunkSnapshot (layout: ((y-minY)*256)+(z*16)+x).
  * Returns null when the chunk is not loaded.
+ *
+ * Fast path: prismarine-chunk ChunkColumn exposes sections whose data containers have a
+ * numeric get(index) using the same y/z/x index layout as the snapshot, so non-empty
+ * sections can be copied directly without allocating a Vec3 per block. Fakes/columns
+ * without sections fall back to ColumnLike#getBlockStateId with a reused Vec3 and world
+ * coordinates (the original ColumnLike contract used by test fakes).
  */
 export function captureChunk (bot: Bot, chunkX: number, chunkZ: number): ChunkSnapshot | null {
   const column = getColumnSource(bot).getColumn(chunkX, chunkZ)
@@ -35,14 +84,41 @@ export function captureChunk (bot: Bot, chunkX: number, chunkZ: number): ChunkSn
   const minY = column.minY ?? game.minY ?? -64
   const height = column.worldHeight ?? game.height ?? 384
   const states = new Uint16Array(256 * height)
+
+  if (hasFastSections(column)) {
+    const sectionCount = Math.floor(height / 16)
+    const available = Math.min(sectionCount, column.sections.length)
+    for (let sectionIndex = 0; sectionIndex < available; sectionIndex++) {
+      const section = column.sections[sectionIndex]
+      if (section === null || section === undefined) continue
+      if (sectionIsEmpty(section)) continue
+      const data = section.data!
+      const offset = sectionIndex * SECTION_VOLUME
+      if (isSingleValueData(data)) {
+        const value = data.value! & 0xffff
+        if (value !== 0) {
+          states.fill(value, offset, Math.min(offset + SECTION_VOLUME, states.length))
+        }
+        continue
+      }
+      const limit = Math.min(SECTION_VOLUME, states.length - offset)
+      for (let index = 0; index < limit; index++) {
+        states[offset + index] = data.get(index) & 0xffff
+      }
+    }
+    return { chunkX, chunkZ, minY, height, states }
+  }
+
   const baseX = chunkX * 16
   const baseZ = chunkZ * 16
+  const pos = new Vec3(0, 0, 0)
   let index = 0
   for (let y = 0; y < height; y++) {
     const worldY = minY + y
     for (let z = 0; z < 16; z++) {
       for (let x = 0; x < 16; x++) {
-        states[index++] = column.getBlockStateId(new Vec3(baseX + x, worldY, baseZ + z)) & 0xffff
+        pos.set(baseX + x, worldY, baseZ + z)
+        states[index++] = column.getBlockStateId(pos) & 0xffff
       }
     }
   }
@@ -55,6 +131,7 @@ export class MineflayerLoadedChunkSource implements LoadedChunkSource {
   private readonly bot: Bot
   private prevKey = ''
   private prevColumn: ColumnLike | null = null
+  private readonly scratch = new Vec3(0, 0, 0)
 
   constructor (bot: Bot) {
     this.bot = bot
@@ -82,7 +159,27 @@ export class MineflayerLoadedChunkSource implements LoadedChunkSource {
     if (y < this.minY || y >= this.minY + this.height) return null
     const column = this.column(x >> 4, z >> 4)
     if (column === null) return null
-    return BlockState.fromStateId(column.getBlockStateId(new Vec3(x, y, z)))
+
+    if (hasFastSections(column)) {
+      const minY = column.minY ?? this.minY
+      const localY = y - minY
+      const section = column.sections[localY >> 4]
+      if (section === null || section === undefined) {
+        return BlockState.fromStateId(AIR_STATE_ID)
+      }
+      if (sectionIsEmpty(section)) {
+        return BlockState.fromStateId(AIR_STATE_ID)
+      }
+      const data = section.data!
+      if (isSingleValueData(data)) {
+        return BlockState.fromStateId(data.value! & 0xffff)
+      }
+      const index = ((localY & 15) << 8) | ((z & 15) << 4) | (x & 15)
+      return BlockState.fromStateId(data.get(index) & 0xffff)
+    }
+
+    this.scratch.set(x, y, z)
+    return BlockState.fromStateId(column.getBlockStateId(this.scratch) & 0xffff)
   }
 }
 

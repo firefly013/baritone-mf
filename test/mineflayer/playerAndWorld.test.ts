@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createRequire } from 'node:module'
 import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
 import { MineflayerPlayer } from '../../src/mineflayer/player'
@@ -205,6 +206,53 @@ describe('worldBridge', () => {
     expect(neg.chunkX).toBe(-1)
     expect(neg.states[((0 - -64) * 256) + (0 * 16) + 5]).toBe(STONE_ID)
     expect(captureChunk(negBot, 5, 5)).toBeNull()
+  })
+
+  it('captures and reads nonzero/negative chunks from a real prismarine ChunkColumn fast path', () => {
+    const require = createRequire(import.meta.url)
+    const Chunk = require('prismarine-chunk')('1.21.4')
+    const positive = new Chunk({ minY: -64, worldHeight: 384 })
+    positive.setBlockStateId({ x: 5, y: 70, z: 5 }, STONE_ID)
+    const negative = new Chunk({ minY: -64, worldHeight: 384 })
+    negative.setBlockStateId({ x: 5, y: 64, z: 0 }, STONE_ID)
+    const bot = makeBot()
+    ;(bot.world as any).getColumn = (cx: number, cz: number) => {
+      if (cx === 1 && cz === 2) return positive
+      if (cx === -1 && cz === -1) return negative
+      return null
+    }
+
+    const posSnap = captureChunk(bot, 1, 2)!
+    expect(posSnap.states[((70 - -64) * 256) + (5 * 16) + 5]).toBe(STONE_ID)
+    expect(posSnap.states[((69 - -64) * 256) + (5 * 16) + 5]).toBe(0)
+
+    const negSnap = captureChunk(bot, -1, -1)!
+    expect(negSnap.states[((64 - -64) * 256) + (0 * 16) + 5]).toBe(STONE_ID)
+
+    const source = new MineflayerLoadedChunkSource(bot)
+    expect(source.getState(21, 70, 37)!.stateId).toBe(STONE_ID)
+    expect(source.getState(21, 69, 37)!.isAir()).toBe(true)
+    expect(source.getState(-11, 64, -16)!.stateId).toBe(STONE_ID)
+    expect(source.getState(-12, 64, -16)!.isAir()).toBe(true)
+
+    // Non-empty single-value section (all 4096 blocks the same state): fills the snapshot section.
+    const full = new Chunk({ minY: -64, worldHeight: 384 })
+    for (let ly = 0; ly < 16; ly++) {
+      for (let z = 0; z < 16; z++) {
+        for (let x = 0; x < 16; x++) {
+          full.setBlockStateId({ x, y: -48 + ly, z }, STONE_ID)
+        }
+      }
+    }
+    ;(bot.world as any).getColumn = (cx: number, cz: number) => {
+      if (cx === 2 && cz === -2) return full
+      return null
+    }
+    const fullSnap = captureChunk(bot, 2, -2)!
+    expect(fullSnap.states[(( -48 - -64) * 256) + (3 * 16) + 5]).toBe(STONE_ID)
+    expect(fullSnap.states[(( -49 - -64) * 256) + (3 * 16) + 5]).toBe(0)
+    expect(source.getState(37, -48, -29)!.stateId).toBe(STONE_ID)
+    expect(source.getState(37, -49, -29)!.isAir()).toBe(true)
   })
 
   it('provides LoadedChunkSource over mineflayer columns', () => {

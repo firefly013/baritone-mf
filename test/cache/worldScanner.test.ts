@@ -245,6 +245,86 @@ describe('FasterWorldScanner', () => {
     expect(queued.map(s => [s.chunkX, s.chunkZ])).toEqual([[0, 0], [2, 0]])
   })
 
+  it('scans ChunkSnapshot state ids without calling world.getState', () => {
+    class SnapshotOnlyWorld extends SnapshotWorld {
+      getStateCalls = 0
+      override getState (x: number, y: number, z: number): BlockState | null {
+        this.getStateCalls++
+        throw new Error(`unexpected getState(${x},${y},${z})`)
+      }
+
+      // IPlayerContext.playerFeet() probes world.getBlockState for slabs; keep that path off getState.
+      override getBlockState (): BlockState {
+        return AIR
+      }
+    }
+    const snapshot: ChunkSnapshot = {
+      chunkX: 0,
+      chunkZ: 0,
+      minY: 0,
+      height: 32,
+      states: new Uint16Array(256 * 32)
+    }
+    snapshot.states[stateIndex(0, 5, 5, 5)] = STONE.stateId
+    const world = new SnapshotOnlyWorld({ minY: 0, height: 32 }).setSnapshot(snapshot)
+    const { ctx, queued } = makeContext(world, new BetterBlockPos(8, 5, 8))
+    const filter = new BlockOptionalMetaLookup(new BlockOptionalMeta('stone'))
+    const viaChunk = FasterWorldScanner.INSTANCE.scanChunk(ctx, filter, { x: 0, z: 0 }, 10, 10)
+    expect(viaChunk.map(p => [p.x, p.y, p.z])).toEqual([[5, 5, 5]])
+    const viaRadius = FasterWorldScanner.INSTANCE.scanChunkRadius(ctx, filter, 10, 10, 2)
+    expect(viaRadius.map(p => [p.x, p.y, p.z])).toEqual([[5, 5, 5]])
+    expect(FasterWorldScanner.INSTANCE.repack(ctx, 0)).toBe(1)
+    expect(queued).toEqual([snapshot])
+    expect(world.getStateCalls).toBe(0)
+  })
+
+  it('visits all-same sections in x,y,z order, skips all-air sections, and keeps storage order otherwise', () => {
+    // Section 0: all stone (single-value palette shape); section 1: mixed stone/air.
+    const snapshot: ChunkSnapshot = {
+      chunkX: 0,
+      chunkZ: 0,
+      minY: 0,
+      height: 32,
+      states: new Uint16Array(256 * 32)
+    }
+    snapshot.states.fill(STONE.stateId, 0, 4096)
+    snapshot.states[4096 + stateIndex(0, 1, 2, 3)] = STONE.stateId
+    snapshot.states[4096 + stateIndex(0, 2, 0, 1)] = STONE.stateId
+    const world = new SnapshotWorld({ minY: 0, height: 32 }).setSnapshot(snapshot)
+    const { ctx } = makeContext(world, new BetterBlockPos(8, 4, 8))
+
+    const stone = new BlockOptionalMetaLookup(new BlockOptionalMeta('stone'))
+    const firstFive = FasterWorldScanner.INSTANCE.scanChunk(ctx, stone, { x: 0, z: 0 }, 5, 10)
+    expect(firstFive.map(p => [p.x, p.y, p.z])).toEqual([
+      [0, 0, 0],
+      [0, 0, 1],
+      [0, 0, 2],
+      [0, 0, 3],
+      [0, 0, 4]
+    ])
+
+    // With a limit past section 0, section 1 blocks follow in storage (y,z,x) order.
+    const sectionOne = FasterWorldScanner.INSTANCE.scanChunk(ctx, stone, { x: 0, z: 0 }, 4098, 10)
+      .slice(-2)
+      .map(p => [p.x, p.y, p.z])
+    expect(sectionOne).toEqual([[2, 16, 1], [1, 18, 3]])
+
+    // An all-air section is skipped even when filtering for air.
+    const allAir: ChunkSnapshot = {
+      chunkX: 1,
+      chunkZ: 0,
+      minY: 0,
+      height: 32,
+      states: new Uint16Array(256 * 32)
+    }
+    world.setSnapshot(allAir)
+    const air = new BlockOptionalMetaLookup(new BlockOptionalMeta('air'))
+    expect(FasterWorldScanner.INSTANCE.scanChunk(ctx, air, { x: 1, z: 0 }, -1, 10)).toEqual([])
+    // Mixed section 1 contains air but section 0's all-stone section does not.
+    const mixedAir = FasterWorldScanner.INSTANCE.scanChunk(ctx, air, { x: 0, z: 0 }, 1, 10)
+    expect(mixedAir.map(p => [p.x, p.y, p.z])).toEqual([[0, 16, 0]])
+  })
+
   it('repack uses the world adapter getChunk snapshot when available', () => {
     const world = new SnapshotWorld({ minY: 0, height: 32 })
     const snapshot: ChunkSnapshot = {
@@ -257,7 +337,7 @@ describe('FasterWorldScanner', () => {
     snapshot.states[stateIndex(0, 1, 5, 1)] = STONE.stateId
     world.setSnapshot(snapshot)
     const { ctx, queued } = makeContext(world, new BetterBlockPos(8, 5, 8))
-    expect(WorldScanner.INSTANCE.repack(ctx, 0)).toBe(1)
+    expect(FasterWorldScanner.INSTANCE.repack(ctx, 0)).toBe(1)
     expect(queued).toEqual([snapshot])
   })
 })

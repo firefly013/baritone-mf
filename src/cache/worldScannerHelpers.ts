@@ -20,6 +20,10 @@ const AIR_STATE_IDS: ReadonlySet<number> = new Set([
   BlockState.fromName('void_air').stateId
 ])
 
+export function isAirStateId (stateId: number): boolean {
+  return AIR_STATE_IDS.has(stateId)
+}
+
 export function isChunkSnapshotEmpty (snapshot: ChunkSnapshot): boolean {
   const states = snapshot.states
   for (let i = 0; i < states.length; i++) {
@@ -35,7 +39,7 @@ export function captureLoadedChunk (world: WorldLike, chunkX: number, chunkZ: nu
     return null
   }
   if (typeof world.getChunk === 'function') {
-    return world.getChunk(chunkX, chunkZ)
+    return world.getChunk(chunkX, chunkZ) ?? null
   }
   const minY = world.minY
   const height = world.height
@@ -53,14 +57,6 @@ export function captureLoadedChunk (world: WorldLike, chunkX: number, chunkZ: nu
     }
   }
   return { chunkX, chunkZ, minY, height, states }
-}
-
-/**
- * Mirrors LevelChunk#isEmpty() for a loaded chunk (every block state is air).
- */
-export function isLoadedChunkEmpty (world: WorldLike, chunkX: number, chunkZ: number): boolean {
-  const snapshot = captureLoadedChunk(world, chunkX, chunkZ)
-  return snapshot === null || isChunkSnapshotEmpty(snapshot)
 }
 
 export function repackLoadedChunks (ctx: IPlayerContext, range: number): number {

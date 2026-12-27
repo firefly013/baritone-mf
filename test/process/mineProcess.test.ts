@@ -353,6 +353,20 @@ describe('MineProcess', () => {
     expect(() => h.process.mineByName('not_a_block')).toThrow(/Invalid block name/)
   })
 
+  it('supports zero-argument mineByName() and mine() as empty lookups', () => {
+    const h = makeHarness()
+    h.process.mineByName()
+    expect(h.process.isActive()).toBe(true)
+    expect(h.process.displayName0()).toBe('Mine BlockOptionalMetaLookup{[]}')
+    expect(h.process.onTick(false, true)!.commandType).toBe(PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+
+    const h2 = makeHarness()
+    h2.process.mine()
+    expect(h2.process.isActive()).toBe(true)
+    expect(h2.process.displayName0()).toBe('Mine BlockOptionalMetaLookup{[]}')
+    expect(h2.process.onTick(false, true)!.commandType).toBe(PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+  })
+
   it('counts matching inventory items against desiredQuantity and cancels when satisfied', () => {
     const h = makeHarness({ items: [item('diamond', 3), item('stone', 64)] })
     h.process.mineByName(5, 'diamond_ore')
