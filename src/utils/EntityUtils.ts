@@ -43,6 +43,22 @@ export function entityOnGround (entity: EntityLike): boolean {
   return (entity as unknown as { onGround?: unknown }).onGround === true
 }
 
+/**
+ * Vanilla Entity#blocksBuilding: true for living entities except ArmorStand (which clears it
+ * as a marker entity). Adapters that cannot classify an entity fall back to true (conservative).
+ */
+export function entityBlocksBuilding (entity: EntityLike | PlayerLike): boolean {
+  const isLiving = (entity as { isLiving?: () => boolean }).isLiving
+  if (typeof isLiving === 'function' && isLiving.call(entity) === false) {
+    return false
+  }
+  const getType = (entity as { getType?: () => string }).getType
+  if (typeof getType === 'function' && getType.call(entity) === 'minecraft:armor_stand') {
+    return false
+  }
+  return true
+}
+
 export function entityItem (entity: EntityLike): ItemLike | null {
   return typeof entity.getItem === 'function' ? entity.getItem() : null
 }

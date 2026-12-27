@@ -186,6 +186,33 @@ describe('BackfillProcess', () => {
     expect(process.toFillIn()).toEqual([far, alongPath, near])
   })
 
+  it('ignores entities that do not block building (items, non-living, armor stands)', () => {
+    const settings = new Settings()
+    settings.backfill.value = true
+    const world = new FakeWorld()
+    const pos = new BlockPos(5, 64, 0)
+    const overlapping = { id: 21, x: 5.5, y: 64, z: 0.5, bboxWidth: 1, bboxHeight: 1 }
+    const makeProcess = (entities: FakeEntity[]) => {
+      const result = setup({
+        settings,
+        world,
+        entities,
+        pathing: false,
+        mouseOver: () => new BlockHitResult(new Vec3(5.5, 64.5, 5.5), Direction.UP, pos)
+      })
+      result.process.blocksToReplace.set(pos, AIR)
+      return result.process
+    }
+    // a living entity obstructs placement
+    expect(makeProcess([new FakeEntity({ ...overlapping, living: true })]).toFillIn().length).toBe(0)
+    // dropped item / projectile (non-living) does not obstruct
+    expect(makeProcess([new FakeEntity({ ...overlapping, living: false })]).toFillIn()).toContain(pos)
+    // marker armor stand clears blocksBuilding
+    expect(makeProcess([
+      new FakeEntity({ ...overlapping, living: true, type: 'minecraft:armor_stand' })
+    ]).toFillIn()).toContain(pos)
+  })
+
   it('uses the optional BuilderProcess hook for placementPlausible when present', () => {
     const settings = new Settings()
     settings.backfill.value = true

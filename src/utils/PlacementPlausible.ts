@@ -12,13 +12,18 @@ import type { IPlayerContext } from '../api/utils/IPlayerContext'
 import type { EntityLike } from '../api/utils/EntityLike'
 import type { PlayerLike } from '../api/utils/PlayerLike'
 import type { BlockState } from './BlockState'
-import { entityIsAlive, entityIsSpectator } from './EntityUtils'
+import { entityBlocksBuilding, entityIsAlive, entityIsSpectator } from './EntityUtils'
 
 function obstructs (entity: EntityLike | PlayerLike, box: AABB): boolean {
   if (entityIsSpectator(entity)) {
     return false
   }
   if (!entityIsAlive(entity)) {
+    return false
+  }
+  // EntityGetter#isUnobstructed only considers entities with blocksBuilding set (living
+  // entities; dropped items, arrows, boats, XP orbs and marker armor stands do not obstruct)
+  if (!entityBlocksBuilding(entity)) {
     return false
   }
   return entity.getBoundingBox().intersects(box)

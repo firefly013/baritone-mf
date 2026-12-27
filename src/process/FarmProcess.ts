@@ -174,7 +174,9 @@ function isValidBonemealTarget (world: WorldLike, pos: BlockPos, state: BlockSta
   if (name === 'bamboo') {
     const above = heightAboveUpToMax(world, pos)
     const below = heightBelowUpToMax(world, pos)
-    return above + below + 1 < 16
+    // BambooStalkBlock#isValidBonemealTarget: height < 16 and the top stalk's stage is not 1
+    const top = world.getBlockState(pos.above(above))
+    return above + below + 1 < 16 && Number(top.getValue('stage')) !== 1
   }
   return false
 }

@@ -118,6 +118,8 @@ export interface FakeEntityOptions {
   name?: string
   bboxWidth?: number
   bboxHeight?: number
+  living?: boolean
+  type?: string
 }
 
 export class FakeEntity implements EntityLike {
@@ -130,6 +132,8 @@ export class FakeEntity implements EntityLike {
   private readonly name: string
   private readonly width: number
   private readonly height: number
+  readonly isLiving?: () => boolean
+  readonly getType?: () => string
 
   constructor (opts: FakeEntityOptions = {}) {
     this.position = new Vec3(opts.x ?? 0, opts.y ?? 64, opts.z ?? 0)
@@ -141,6 +145,12 @@ export class FakeEntity implements EntityLike {
     this.name = opts.name ?? 'entity'
     this.width = opts.bboxWidth ?? 0.6
     this.height = opts.bboxHeight ?? 1.8
+    if (opts.living !== undefined) {
+      this.isLiving = () => opts.living!
+    }
+    if (opts.type !== undefined) {
+      this.getType = () => opts.type!
+    }
   }
 
   getX (): number { return this.position.x }

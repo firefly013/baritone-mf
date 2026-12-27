@@ -526,6 +526,44 @@ describe('FarmProcess', () => {
     expect(input.isInputForcedDown(Input.CLICK_RIGHT)).toBe(true)
   })
 
+  it('treats bamboo with a stage=1 top stalk as not bonemealable', async () => {
+    const makeBambooWorld = (topStage: number): FakeWorld => {
+      const world = new FakeWorld()
+      // single stalk: the stalk itself is the top, so its stage drives validity
+      world.set(1, 64, 0, block('bamboo', { age: 0, stage: topStage, leaves: 'large' }))
+      world.clipFn = () => new BlockHitResult(new Vec3(1.5, 64.5, 0.5), Direction.UP, pos)
+      return world
+    }
+    const pos = new BlockPos(1, 64, 0)
+    const scanner = new FakeScanner()
+    scanner.result = [pos]
+
+    const bonemealable = setup({
+      world: makeBambooWorld(0),
+      scanner,
+      items: [item('bone_meal')],
+      mouseOver: () => new BlockHitResult(new Vec3(1.5, 64.5, 0.5), Direction.UP, pos)
+    })
+    bonemealable.process.farm()
+    await primeScan(bonemealable.process)
+    const cmd = bonemealable.process.onTick(false, true)
+    expect(cmd.commandType).toBe(PathingCommandType.REQUEST_PAUSE)
+    expect(bonemealable.input.isInputForcedDown(Input.CLICK_RIGHT)).toBe(true)
+
+    const stageOne = setup({
+      world: makeBambooWorld(1),
+      scanner,
+      items: [item('bone_meal')],
+      mouseOver: () => new BlockHitResult(new Vec3(1.5, 64.5, 0.5), Direction.UP, pos)
+    })
+    stageOne.process.farm()
+    await primeScan(stageOne.process)
+    const refused = stageOne.process.onTick(false, true)
+    expect(refused.commandType).toBe(PathingCommandType.REQUEST_PAUSE)
+    expect(stageOne.input.isInputForcedDown(Input.CLICK_RIGHT)).toBe(false)
+    expect(stageOne.process.isActive()).toBe(false)
+  })
+
   it('does not rescan when mineGoalUpdateInterval is 0', async () => {
     const world = new FakeWorld()
     world.set(10, 64, 0, block('wheat', { age: 7 }))
