@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest'
+import { Vec3 } from 'vec3'
+import type { Bot } from 'mineflayer'
+import { MineflayerPlayerContext } from '../../src/mineflayer/MineflayerPlayerContext'
+import { MineflayerWorldView } from '../../src/mineflayer/MineflayerWorldView'
+import { BlockPos } from '../../src/api/utils/BlockPos'
+import { BlockState } from '../../src/utils/BlockState'
+import { HitResultType } from '../../src/api/utils/HitResult'
+import { Settings } from '../../src/api/Settings'
+import type { IBaritone } from '../../src/api/IBaritone'
+import type { IWorldData } from '../../src/api/cache/IWorldData'
+
+const STONE = BlockState.fromName('stone')
+
+function makeColumn () {
+  return {
+    minY: -64,
+    worldHeight: 384,
+    getBlockStateId (pos: Vec3): number {
+      if (pos.x === 5 && pos.y === 64 && pos.z === 5) return STONE.stateId
+      return 0
+    }
+  }
+}
+
+function makeBot (): Bot {
+  return {
+    entity: {
+      position: new Vec3(5.5, 64, 5.5),
+      velocity: new Vec3(0, 0, 0),
+      onGround: true,
+      yaw: Math.PI,
+      pitch: 0,
+      height: 1.8,
+      effects: {},
+      attributes: {}
+    },
+    game: { minY: -64, height: 384, gameMode: 'survival' },
+    world: { getColumn: (cx: number, cz: number) => (cx === 0 && cz === 0 ? makeColumn() : null) },
+    registry: { effectsByName: {} },
+    entities: {
+      1: { position: new Vec3(1, 64, 1), width: 0.6, height: 1.8, username: 'Alex' },
+      2: { position: new Vec3(2, 64, 2), width: 0.6, height: 1.8, name: 'pig' }
+    },
+    inventory: { slots: new Array(46).fill(null) },
+    quickBarSlot: 0,
+    blockAt: () => ({ stateId: 0 }),
+    getControlState: () => false,
+    swingArm: () => {}
+  } as unknown as Bot
+}
+
+function makeBaritone (worldData: IWorldData | null) {
+  const settings = new Settings()
+  const baritone = {
+    settings: () => settings,
+    getWorldProvider: () => ({ getCurrentWorld: () => worldData }),
+    getLookBehavior: () => ({ getEffectiveRotation: () => null }),
+    logDirect: () => {},
+    logNotification: () => {},
+    logDebug: () => {}
+  } as unknown as IBaritone
+  return { baritone, settings }
+}
+
+describe('MineflayerWorldView', () => {
+  it('serves block states, bounds, chunks and clipping', () => {
+    const bot = makeBot()
+    const view = new MineflayerWorldView(bot)
+    expect(view.getMinY()).toBe(-64)
+    expect(view.getMaxY()).toBe(319)
+    expect(view.getHeight()).toBe(384)
+    expect(view.hasChunk(0, 0)).toBe(true)
+    expect(view.hasChunk(1, 0)).toBe(false)
+    expect(view.getBlockState(new BlockPos(5, 64, 5))).toBe(STONE)
+    expect(view.getBlockState(new BlockPos(6, 64, 5)).isAir()).toBe(true)
+    expect(view.isLoaded(5, 5)).toBe(true)
+    expect(view.isLoaded(21, 5)).toBe(false)
+    // empty world clip returns a miss
+    const hit = view.clip(new Vec3(5.5, 65, 5.5), new Vec3(5.5, 66, 5.5), { block: 'outline', fluid: 'none' })
+    expect(hit.getType()).toBe(HitResultType.MISS)
+    // GameEventHandler LevelLike shape
+    expect(view.getChunk(0, 0)).not.toBeNull()
+    expect(view.getChunkSource().getChunk(0, 0, null, false)).not.toBeNull()
+    expect(view.getChunkSource().getChunk(3, 3, null, false)).toBeNull()
+    expect(view.getWorldBorder().getMaxX()).toBe(14999992)
+  })
+})
+
+describe('MineflayerPlayerContext', () => {
+  it('exposes player, controller, world, entities and derived player info', () => {
+    const bot = makeBot()
+    const worldData = {} as IWorldData
+    const { baritone, settings } = makeBaritone(worldData)
+    const ctx = new MineflayerPlayerContext(baritone, bot)
+    expect(ctx.player().getYRot()).toBeCloseTo(0)
+    expect(ctx.playerFeet().x).toBe(5)
+    expect(ctx.playerFeet().y).toBe(64)
+    expect(ctx.playerHead().y).toBeCloseTo(65.62)
+    expect(ctx.world().getBlockState(new BlockPos(5, 64, 5))).toBe(STONE)
+    expect(ctx.worldData()).toBe(worldData)
+    expect(ctx.settings()).toBe(settings)
+    expect(ctx.playerController().getGameType()).toBe('survival')
+    const names = [...ctx.entities()].map(e => e.getName())
+    expect(names).toContain('Alex')
+    expect(names).toContain('pig')
+    const hit = ctx.objectMouseOver()
+    expect(hit).not.toBeNull()
+    expect(hit!.getType()).toBe(HitResultType.MISS)
+  })
+
+  it('throws a clear error when no world data is loaded', () => {
+    const bot = makeBot()
+    const { baritone } = makeBaritone(null)
+    const ctx = new MineflayerPlayerContext(baritone, bot)
+    expect(() => ctx.worldData()).toThrow()
+  })
+})

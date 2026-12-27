@@ -1,0 +1,97 @@
+// Adapter: WorldLike implementation over a mineflayer bot's loaded chunks.
+
+import { Vec3 } from 'vec3'
+import type { Bot } from 'mineflayer'
+import { BlockState } from '../utils/BlockState'
+import { clip } from '../utils/BlockClip'
+import { MineflayerLoadedChunkSource, type ColumnLike } from './worldBridge'
+import type { WorldLike, ClipOptions } from '../api/utils/WorldLike'
+import type { HitResult } from '../api/utils/HitResult'
+import type { WorldBorderLike } from '../api/utils/WorldBorderLike'
+
+const AIR = BlockState.fromStateId(0)
+
+const DEFAULT_WORLD_BORDER: WorldBorderLike = {
+  getMinX: () => -14999992,
+  getMaxX: () => 14999992,
+  getMinZ: () => -14999992,
+  getMaxZ: () => 14999992
+}
+
+export interface MineflayerWorldViewOptions {
+  getWorldBorder?: () => WorldBorderLike
+  onDisconnect?: () => void
+}
+
+export class MineflayerWorldView implements WorldLike {
+  readonly minY: number
+  readonly height: number
+  private readonly bot: Bot
+  private readonly source: MineflayerLoadedChunkSource
+  private readonly options: MineflayerWorldViewOptions
+
+  constructor (bot: Bot, options: MineflayerWorldViewOptions = {}) {
+    this.bot = bot
+    this.source = new MineflayerLoadedChunkSource(bot)
+    this.minY = this.source.minY
+    this.height = this.source.height
+    this.options = options
+  }
+
+  getState (x: number, y: number, z: number): BlockState | null {
+    return this.source.getState(x, y, z)
+  }
+
+  hasChunk (chunkX: number, chunkZ: number): boolean {
+    return this.source.hasChunk(chunkX, chunkZ)
+  }
+
+  getBlockState (pos: { x: number; y: number; z: number }): BlockState {
+    return this.source.getState(pos.x, pos.y, pos.z) ?? AIR
+  }
+
+  getMinY (): number {
+    return this.minY
+  }
+
+  getMaxY (): number {
+    return this.minY + this.height - 1
+  }
+
+  getHeight (): number {
+    return this.height
+  }
+
+  isLoaded (x: number, z: number): boolean {
+    return this.source.hasChunk(x >> 4, z >> 4)
+  }
+
+  clip (start: Vec3, end: Vec3, options: ClipOptions): HitResult {
+    return clip(this, start, end, options)
+  }
+
+  getWorldBorder (): WorldBorderLike {
+    return this.options.getWorldBorder?.() ?? DEFAULT_WORLD_BORDER
+  }
+
+  disconnect (): void {
+    if (this.options.onDisconnect) {
+      this.options.onDisconnect()
+    } else {
+      const quit = (this.bot as unknown as { quit?: (reason?: string) => void }).quit
+      quit?.call(this.bot)
+    }
+  }
+
+  // LevelLike shape used by GameEventHandler's chunk event handling (Task 2 stand-in / Task 18).
+  getChunkSource (): { getChunk(x: number, z: number, unused: null, load: false): ColumnLike | null } {
+    return {
+      getChunk: (x: number, z: number) => this.getChunk(x, z)
+    }
+  }
+
+  getChunk (x: number, z: number): ColumnLike | null {
+    const world = this.bot.world as unknown as { getColumn(cx: number, cz: number): ColumnLike | null | undefined }
+    return world.getColumn(x, z) ?? null
+  }
+}
