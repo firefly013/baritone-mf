@@ -37,6 +37,7 @@ import { Rotation } from '../../src/api/utils/Rotation'
 import { BlockOptionalMeta } from '../../src/api/utils/BlockOptionalMeta'
 import { Blocks } from '../../src/utils/BlockState'
 import { SettingsUtil, SETTINGS_DEFAULT_NAME } from '../../src/api/utils/SettingsUtil'
+import { SelectionManager } from '../../src/selection/SelectionManager'
 
 class FakePlayerContext extends IPlayerContext {
   constructor (private readonly feet: BetterBlockPos) {
@@ -214,6 +215,7 @@ class FakeHost implements IBaritoneCommandHost {
   readonly logs: Array<{ message: string, color: ChatFormatting | undefined }> = []
   readonly notifications: Array<{ message: string, error: boolean }> = []
   readonly saveCalls: string[] = []
+  readonly selectionManager = new SelectionManager()
   commandManager: CommandManager | undefined
 
   getGetToBlockProcess?: () => { getToBlock(destination: BlockOptionalMeta): void }
@@ -262,6 +264,10 @@ class FakeHost implements IBaritoneCommandHost {
 
   getGameEventHandler (): IEventBus {
     return {} as unknown as IEventBus
+  }
+
+  getSelectionManager (): SelectionManager {
+    return this.selectionManager
   }
 
   settings (): Settings {
@@ -363,9 +369,20 @@ describe('CommandManager registration and dispatch', () => {
       'pause', 'p', 'paws',
       'resume', 'r', 'unpause', 'unpaws',
       'paused',
-      'cancel', 'c', 'stop'
+      'cancel', 'c', 'stop',
+      'repack', 'rescan',
+      'axis', 'highway',
+      'gc',
+      'invert',
+      'render',
+      'reloadall',
+      'saveall',
+      'waypoints', 'waypoint', 'wp',
+      'sethome',
+      'home',
+      'sel', 'selection', 's'
     ])
-    expect(manager.getRegistry().entries[0]?.getNames()[0]).toBe('cancel')
+    expect(manager.getRegistry().entries[0]?.getNames()[0]).toBe('sel')
   })
 
   it('finds commands case-insensitively and exposes command metadata', () => {
@@ -795,7 +812,7 @@ describe('help, version, proc, eta', () => {
     expect(first).toContain('goto - Go to a coordinate or block')
     expect(first).toContain('path - Start heading towards the goal')
     expect(first).toContain('proc - View process state information')
-    expect(first).toContain('<< | >> 1/2')
+    expect(first).toContain('<< | >> 1/4')
 
     host.logs.length = 0
     manager.execute('help 2')
@@ -807,8 +824,15 @@ describe('help, version, proc, eta', () => {
     expect(second).toContain('resume - Resumes Baritone after a pause')
     expect(second).toContain('paused - Tells you if Baritone is paused')
     expect(second).toContain('cancel - Cancel what Baritone is currently doing')
-    expect(second).toContain('--')
-    expect(second).toContain('<< | >> 2/2')
+    expect(second).toContain('<< | >> 2/4')
+
+    host.logs.length = 0
+    manager.execute('help 4')
+    const fourth = texts(host)
+    expect(fourth).toContain('home - Path to your home waypoint')
+    expect(fourth).toContain('sel - WorldEdit-like commands')
+    expect(fourth).toContain('--')
+    expect(fourth).toContain('<< | >> 4/4')
   })
 
   it('help <command> prints the upstream long description lines', () => {
@@ -843,7 +867,7 @@ describe('help, version, proc, eta', () => {
     host.logs.length = 0
     manager.execute('help 99')
     expect(texts(host)).toContain(
-      'Error at argument #1: Expected a valid page (1-2), but got 99 instead'
+      'Error at argument #1: Expected a valid page (1-4), but got 99 instead'
     )
 
     host.logs.length = 0
