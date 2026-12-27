@@ -1,0 +1,128 @@
+// Message protocol between the main thread and the path/packer workers.
+
+import type { GoalJSON } from '../api/pathing/goals/Goal'
+
+export type BlockCoord = [number, number, number]
+
+export type SettingsSnapshot = Record<string, unknown>
+
+export interface ItemLikeSnapshot {
+  type: number
+  name: string
+  count: number
+  enchantments?: { name: string; level: number }[]
+}
+
+export interface WorkerPlayerSnapshot {
+  effects: { name: string; amplifier: number }[]
+  attributes: Record<string, number>
+  inventory: {
+    items: ItemLikeSnapshot[]
+    selected: number
+    offhand: ItemLikeSnapshot[]
+  }
+  creative: boolean
+}
+
+export interface WorldBorderSnapshot {
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
+}
+
+export interface CalculationContextSnapshot {
+  settings: SettingsSnapshot
+  player: WorkerPlayerSnapshot
+  worldBorder: WorldBorderSnapshot
+  minY: number
+  maxY: number
+  dimensionName: string
+}
+
+export interface SearchRequestMessage {
+  type: 'search'
+  id: number
+  start: BlockCoord
+  goal: GoalJSON
+  context: CalculationContextSnapshot
+  previousPath: BlockCoord[] | null
+  primaryTimeoutMS: number
+  failureTimeoutMS: number
+}
+
+export interface CancelMessage {
+  type: 'cancel'
+  id: number
+}
+
+export interface ChunkLoadMessage {
+  type: 'chunkLoad'
+  chunkX: number
+  chunkZ: number
+  minY: number
+  height: number
+  /** Transferable buffer; index = ((y - minY) * 256) + (z * 16) + x. */
+  states: Uint16Array
+}
+
+export interface ChunkUnloadMessage {
+  type: 'chunkUnload'
+  chunkX: number
+  chunkZ: number
+}
+
+export interface BlockUpdateMessage {
+  type: 'blockUpdate'
+  x: number
+  y: number
+  z: number
+  stateId: number
+}
+
+/**
+ * One path step as reported by the worker. `move` is the Moves enum entry name
+ * (e.g. 'TRAVERSE_NORTH', 'PARKOUR_EAST') so the main thread can rebuild the
+ * exact Movement via Moves.valueOf(move).apply0(context, src).
+ */
+export interface PathStepDescriptor {
+  move: string
+  src: BlockCoord
+  dest: BlockCoord
+}
+
+export interface SearchProgressMessage {
+  type: 'progress'
+  id: number
+  /** Best path so far (positions + steps), used for backtrack pause detection. */
+  positions: BlockCoord[]
+  steps: PathStepDescriptor[]
+}
+
+export interface SearchResultMessage {
+  type: 'result'
+  id: number
+  status: 'success' | 'failure' | 'cancelled' | 'exception'
+  positions: BlockCoord[] | null
+  steps: PathStepDescriptor[] | null
+  numNodesConsidered: number
+  error?: string
+}
+
+export type MainToWorkerMessage =
+  | SearchRequestMessage
+  | CancelMessage
+  | ChunkLoadMessage
+  | ChunkUnloadMessage
+  | BlockUpdateMessage
+
+export type WorkerToMainMessage =
+  | SearchProgressMessage
+  | SearchResultMessage
+
+/** Worker startup config passed via workerData. */
+export interface PathWorkerInitData {
+  minY: number
+  height: number
+  workerSetupModule?: string
+}
