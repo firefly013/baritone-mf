@@ -140,6 +140,22 @@ function isLeavesName (name: string): boolean {
   return name.endsWith('_leaves')
 }
 
+/**
+ * Block#isExceptionForConnection (1.21.4 djn.k):
+ * LeavesBlock || barrier || carved_pumpkin || jack_o_lantern || melon || pumpkin || shulker boxes.
+ */
+function isExceptionForConnection (state: BlockState): boolean {
+  const name = state.getBlock().name
+  return isLeavesName(name) ||
+    name === 'barrier' ||
+    name === 'carved_pumpkin' ||
+    name === 'jack_o_lantern' ||
+    name === 'melon' ||
+    name === 'pumpkin' ||
+    name === 'shulker_box' ||
+    name.endsWith('_shulker_box')
+}
+
 function isStairsName (name: string): boolean {
   return name.endsWith('_stairs')
 }
@@ -350,6 +366,11 @@ function isSolidRender (world: WorldLike, pos: BlockPos): boolean {
   return isCollisionShapeFullBlock(state)
 }
 
+/** FluidState#getType() == Fluids.WATER: includes flowing water levels 1-7. */
+function isWaterFluid (state: BlockState): boolean {
+  return state.getFluidState().isWater()
+}
+
 function isWaterSourceFluid (state: BlockState): boolean {
   return state.getFluidState().isWater() && isFluidSource(state)
 }
@@ -377,6 +398,115 @@ function isSignalSourceState (state: BlockState): boolean {
     return state.getValue('powered') === true
   }
   return false
+}
+
+// Blocks whose 1.21.4 BlockBehaviour.Properties set isRedstoneConductor to a constant false
+// (the djp.a()/djp.a(drf)/djp.b(String, DyeColor) helpers and the direct registrations).
+// Leaves, stained glass, copper grates, and copper bulbs are name families; the rest are
+// individual block names from Blocks.<clinit>.
+const REDSTONE_NON_CONDUCTORS: ReadonlySet<string> = new Set([
+  'glass', 'tinted_glass', 'piston', 'sticky_piston', 'moving_piston', 'tnt', 'ice',
+  'frosted_ice', 'soul_sand', 'glowstone', 'beacon', 'redstone_block', 'sea_lantern',
+  'chorus_flower', 'observer', 'bamboo', 'scaffolding', 'powder_snow', 'pointed_dripstone',
+  'mud'
+])
+
+/** BlockState#isRedstoneConductor: default isCollisionShapeFullBlock with the properties overrides. */
+function isRedstoneConductor (state: BlockState): boolean {
+  if (!isCollisionShapeFullBlock(state)) return false
+  const name = state.getName()
+  if (isLeavesName(name) || name.endsWith('_stained_glass') ||
+    name === 'copper_grate' || name.endsWith('_copper_grate') ||
+    name === 'copper_bulb' || name.endsWith('_copper_bulb')) {
+    return false
+  }
+  return !REDSTONE_NON_CONDUCTORS.has(name)
+}
+
+/**
+ * BlockState#isSignalSource (Block#isSignalSource overrides in 1.21.4): every state of these
+ * block classes returns true, independent of powered/lit state.
+ */
+function isSignalSourceCapability (state: BlockState): boolean {
+  const name = state.getName()
+  if (name === 'daylight_detector' || name === 'detector_rail' || name === 'repeater' ||
+    name === 'comparator' || name === 'jukebox' || name === 'lectern' || name === 'lever' ||
+    name === 'lightning_rod' || name === 'observer' || name === 'redstone_block' ||
+    name === 'redstone_wire' || name === 'redstone_torch' || name === 'redstone_wall_torch' ||
+    name === 'sculk_sensor' || name === 'calibrated_sculk_sensor' || name === 'target' ||
+    name === 'trapped_chest' || name === 'tripwire_hook') {
+    return true
+  }
+  return name.endsWith('_button') || name.endsWith('_pressure_plate')
+}
+
+/**
+ * RedStoneWireBlock#shouldConnectTo(BlockState, Direction): wire connects to wire, repeaters
+ * along their facing axis, observers facing the wire, and all signal-source blocks.
+ */
+function redstoneWireShouldConnectTo (state: BlockState, direction: Direction | null): boolean {
+  const name = state.getName()
+  if (name === 'redstone_wire') return true
+  if (name === 'repeater') {
+    const facing = Direction.byName(String(state.getValue('facing')))
+    return facing !== null && direction !== null &&
+      (facing === direction || facing.getOpposite() === direction)
+  }
+  if (name === 'observer') {
+    const facing = Direction.byName(String(state.getValue('facing')))
+    return facing !== null && direction !== null && facing === direction
+  }
+  return direction !== null && isSignalSourceCapability(state)
+}
+
+function redstoneWireSide (
+  world: WorldLike,
+  pos: BlockPos,
+  dir: Direction,
+  canConnectUp: boolean
+): 'up' | 'side' | 'none' {
+  const neighborPos = pos.relative(dir)
+  const neighbor = world.getBlockState(neighborPos)
+  if (canConnectUp) {
+    const neighborName = neighbor.getBlock().name
+    const hasTopSupport = isTrapdoorName(neighborName) ||
+      isFaceSturdy(neighbor, Direction.UP, 'full') ||
+      neighborName === 'hopper'
+    if (hasTopSupport && world.getBlockState(neighborPos.above()).getName() === 'redstone_wire') {
+      return isFaceSturdy(neighbor, dir.getOpposite(), 'full') ? 'up' : 'side'
+    }
+  }
+  if (redstoneWireShouldConnectTo(neighbor, dir) ||
+    (!isRedstoneConductor(neighbor) &&
+      world.getBlockState(neighborPos.below()).getName() === 'redstone_wire')) {
+    return 'side'
+  }
+  return 'none'
+}
+
+function redstoneWireState (name: string, context: BlockPlaceContext): BlockState {
+  const world = context.getLevel()
+  const pos = context.getClickedPos()
+  const canConnectUp = !isRedstoneConductor(world.getBlockState(pos.above()))
+  const northSide = redstoneWireSide(world, pos, Direction.NORTH, canConnectUp)
+  const eastSide = redstoneWireSide(world, pos, Direction.EAST, canConnectUp)
+  const southSide = redstoneWireSide(world, pos, Direction.SOUTH, canConnectUp)
+  const westSide = redstoneWireSide(world, pos, Direction.WEST, canConnectUp)
+  const northConnected = northSide !== 'none'
+  const eastConnected = eastSide !== 'none'
+  const southConnected = southSide !== 'none'
+  const westConnected = westSide !== 'none'
+  const noNorthSouth = !northConnected && !southConnected
+  const noEastWest = !eastConnected && !westConnected
+  let north = northSide
+  let east = eastSide
+  let south = southSide
+  let west = westSide
+  if (!westConnected && noNorthSouth) west = 'side'
+  if (!eastConnected && noNorthSouth) east = 'side'
+  if (!northConnected && noEastWest) north = 'side'
+  if (!southConnected && noEastWest) south = 'side'
+  return withProps(name, { north, east, south, west, power: 0 })
 }
 
 function hasNeighborSignal (world: WorldLike, pos: BlockPos): boolean {
@@ -631,10 +761,14 @@ function trapdoorState (name: string, context: BlockPlaceContext, sourceWater: b
   const pos = context.getClickedPos()
   let facing: string
   let half: string
-  if (context.replacingClickedOnBlock() || !clickedFace.getAxis().isVertical()) {
+  if (context.replacingClickedOnBlock() || clickedFace.getAxis().isVertical()) {
+    // TrapDoorBlock#getStateForPlacement: replacing the clicked block or clicking a vertical
+    // face uses the horizontal opposite and half from the clicked face.
     facing = context.getHorizontalDirection().getOpposite().name
     half = clickedFace === Direction.UP ? 'bottom' : 'top'
   } else {
+    // Clicking the horizontal side of an existing block: facing is the clicked face and half
+    // is determined by the click height within the placement cell.
     facing = clickedFace.name
     half = context.getClickLocation().y - pos.y > 0.5 ? 'top' : 'bottom'
   }
@@ -800,10 +934,14 @@ function fenceConnectionState (name: string, context: BlockPlaceContext, sourceW
     const neighbor = world.getBlockState(neighborPos)
     const sturdy = isFaceSturdy(neighbor, dir.getOpposite(), 'full')
     const blockName = neighbor.getBlock().name
-    const sameFence = isWoodenFenceName(name) === isWoodenFenceName(blockName) && isFenceName(blockName)
+    // FenceBlock#canConnect: !isExceptionForConnection && sturdy || sameFence || gate.
+    // sameFence = state.is(BlockTags.FENCES) && wooden-fence membership matches; all wooden
+    // fences (including crimson/warped) connect to one another, nether_brick_fence only to itself.
+    const sameFence = isFenceName(blockName) &&
+      isWoodenFenceName(name) === isWoodenFenceName(blockName)
     const gateConnect = isFenceGateName(blockName) &&
       connectsToDirection(neighbor, dir.getOpposite())
-    props[prop] = sturdy || sameFence || gateConnect
+    props[prop] = (!isExceptionForConnection(neighbor) && sturdy) || sameFence || gateConnect
     return props[prop] as boolean
   }
   connects(Direction.NORTH, 'north')
@@ -845,7 +983,10 @@ function paneConnectionState (name: string, context: BlockPlaceContext, sourceWa
     const neighbor = world.getBlockState(neighborPos)
     const sturdy = isFaceSturdy(neighbor, dir.getOpposite(), 'full')
     const neighborName = neighbor.getBlock().name
-    const result = sturdy || paneNameMatches(name, neighborName) ||
+    // IronBarsBlock#attachsTo: !isExceptionForConnection && sturdy || IronBarsBlock (all
+    // glass panes and iron bars) || walls. Every pane family connects to every other pane.
+    const result = (!isExceptionForConnection(neighbor) && sturdy) ||
+      isPaneName(neighborName) ||
       isWallBlockName(neighborName)
     props[prop] = result
     return result
@@ -857,13 +998,6 @@ function paneConnectionState (name: string, context: BlockPlaceContext, sourceWa
   return withProps(name, props)
 }
 
-function paneNameMatches (a: string, b: string): boolean {
-  if (a === 'iron_bars') return b === 'iron_bars'
-  if (b === 'iron_bars') return false
-  if (!isPaneName(b)) return false
-  return a === b
-}
-
 function wallConnectionState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
   const world = context.getLevel()
   const pos = context.getClickedPos()
@@ -873,8 +1007,8 @@ function wallConnectionState (name: string, context: BlockPlaceContext, sourceWa
     const sturdy = isFaceSturdy(neighbor, dir.getOpposite(), 'full')
     const neighborName = neighbor.getBlock().name
     const gateConnect = isFenceGateName(neighborName) && connectsToDirection(neighbor, dir.getOpposite())
-    return sturdy || isPaneName(neighborName) || gateConnect ||
-      isWallBlockName(neighborName)
+    return (!isExceptionForConnection(neighbor) && sturdy) || isPaneName(neighborName) ||
+      gateConnect || isWallBlockName(neighborName)
   }
   const north = connect(Direction.NORTH)
   const east = connect(Direction.EAST)
@@ -1038,6 +1172,9 @@ function bellCanSurvive (state: BlockState, world: WorldLike, pos: BlockPos): bo
 }
 
 function railState (name: string, context: BlockPlaceContext, sourceWater: boolean): BlockState {
+  // 1.21.4 BaseRailBlock#getStateForPlacement (djc.a(BlockPlaceContext)) sets the shape from
+  // context.getHorizontalDirection() (EAST/WEST -> east_west, otherwise north_south) and
+  // waterlogged from fluidState.getType() == Fluids.WATER; it does not leave the shape default.
   const facing = context.getHorizontalDirection()
   const eastWest = facing === Direction.EAST || facing === Direction.WEST
   return withProps(name, {
@@ -1098,7 +1235,7 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
   const clickedFace = context.getClickedFace()
   const defaultState = defaultStateOf(name)
   const sourceWater = defaultState.hasProperty('waterlogged')
-    ? isWaterSourceFluid(world.getBlockState(pos))
+    ? isWaterFluid(world.getBlockState(pos))
     : false
   const present = new Set(Object.keys(defaultState.getProperties()))
 
@@ -1362,7 +1499,7 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
     return withProps(name, { facing: clickedFace.name, waterlogged: sourceWater })
   }
   if (name === 'heavy_core') {
-    return withProps(name, { waterlogged: isWaterSourceFluid(world.getBlockState(pos)) })
+    return withProps(name, { waterlogged: isWaterFluid(world.getBlockState(pos)) })
   }
   if (name === 'lantern' || name === 'soul_lantern') {
     for (const direction of context.getNearestLookingDirections()) {
@@ -1435,7 +1572,10 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
       north: tripwireConnects(world, pos, Direction.NORTH),
       east: tripwireConnects(world, pos, Direction.EAST),
       south: tripwireConnects(world, pos, Direction.SOUTH),
-      west: tripwireConnects(world, pos, Direction.WEST)
+      west: tripwireConnects(world, pos, Direction.WEST),
+      attached: false,
+      disarmed: false,
+      powered: false
     })
   }
   if (name === 'tripwire_hook') {
@@ -1466,13 +1606,7 @@ export function getStateForPlacement (block: BlockDef, context: BlockPlaceContex
     return withProps(name, { facing, mode: 'compare', powered: hasNeighborSignal(world, pos) })
   }
   if (name === 'redstone_wire') {
-    return withProps(name, {
-      north: 'none',
-      east: 'none',
-      south: 'none',
-      west: 'none',
-      power: 0
-    })
+    return redstoneWireState(name, context)
   }
   if (name === 'redstone_lamp') {
     return withProps(name, { lit: hasNeighborSignal(world, pos) })
@@ -1742,8 +1876,11 @@ export function canSurvive (state: BlockState, world: WorldLike, pos: BlockPos):
   }
   if (name === 'lantern' || name === 'soul_lantern') return lanternCanSurvive(state, world, pos)
   if (name === 'bell') return bellCanSurvive(state, world, pos)
-  if (name === 'repeater' || name === 'comparator' || name === 'redstone_wire') {
+  if (name === 'repeater' || name === 'comparator') {
     return isSolidRender(world, pos.below())
+  }
+  if (name === 'redstone_wire') {
+    return isFaceSturdy(below, Direction.UP, 'full') || belowName === 'hopper'
   }
   if (name === 'rail' || name === 'powered_rail' || name === 'detector_rail' || name === 'activator_rail') {
     return isSolidRender(world, pos.below())

@@ -11,6 +11,7 @@ import { Settings } from '../api/Settings'
 import { goalFromJSON, setGoalSettings } from '../api/pathing/goals'
 import { AStarPathFinder } from '../pathing/calc/AStarPathFinder'
 import { CalculationContext } from '../pathing/movement/CalculationContext'
+import { WorkerBuilderCalculationContext } from './builderCalculationContext'
 import { COST_INF } from '../api/pathing/movement/ActionCosts'
 import { Moves } from '../pathing/movement/Moves'
 import { MovementDownward } from '../pathing/movement/movements/MovementDownward'
@@ -412,11 +413,12 @@ function avoidanceWorldData (
   }
 }
 
-function createCalculationContext (
+export function createCalculationContext (
   message: SearchRequestMessage,
   state: PathWorkerState
 ): { context: CalculationContext, playerContext: WorkerPlayerContext } {
   const snapshot = message.context
+  applySettingsSnapshot(state.settings, snapshot.settings)
   const border = snapshot.worldBorder
   const worldBorder: WorldBorderLike = {
     getMinX: () => border.minX,
@@ -437,7 +439,9 @@ function createCalculationContext (
     logNotification: () => {},
     logDebug: () => {}
   } as unknown as IBaritone
-  const context = new CalculationContext(baritone, true)
+  const context: CalculationContext = snapshot.builder !== undefined
+    ? new WorkerBuilderCalculationContext(baritone, snapshot.builder)
+    : new CalculationContext(baritone, true)
   if (snapshot.allowFallIntoLava !== undefined) {
     context.allowFallIntoLava = snapshot.allowFallIntoLava
   }
@@ -446,6 +450,12 @@ function createCalculationContext (
   }
   if (snapshot.maxFallHeightNoWater !== undefined) {
     context.maxFallHeightNoWater = snapshot.maxFallHeightNoWater
+  }
+  if (snapshot.jumpPenalty !== undefined) {
+    context.jumpPenalty = snapshot.jumpPenalty
+  }
+  if (snapshot.backtrackCostFavoringCoefficient !== undefined) {
+    context.backtrackCostFavoringCoefficient = snapshot.backtrackCostFavoringCoefficient
   }
   if (snapshot.forbidBlockChanges === true) {
     context.costOfPlacingAt = () => COST_INF

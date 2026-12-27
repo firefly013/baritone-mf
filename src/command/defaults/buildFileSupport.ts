@@ -44,8 +44,7 @@ export function filenameExtension (filePath: string): string {
 export function resolveSchematicFile (
   args: IArgConsumer,
   schematicsDir: string,
-  fallbackExtension: string,
-  allowedFormat?: (format: NonNullable<ReturnType<typeof SchematicSystem.INSTANCE.getByFile>>) => boolean
+  fallbackExtension: string
 ): string {
   const file0 = resolve(args.getDatatypePost(RelativeFile.INSTANCE, schematicsDir))
   let file = file0
@@ -63,7 +62,7 @@ export function resolveSchematicFile (
     throw new CommandInvalidStateException(`Cannot find ${file}`)
   }
   const format = SchematicSystem.INSTANCE.getByFile(file)
-  if (format === null || (allowedFormat !== undefined && !allowedFormat(format))) {
+  if (format === null) {
     const formats = SchematicSystem.INSTANCE.getFileExtensions().join(', ')
     throw new CommandInvalidStateException(
       `Unsupported schematic format. Reckognized file extensions are: ${formats}`
@@ -86,10 +85,9 @@ export function executeBuildFile (
   ctx: IPlayerContext,
   args: IArgConsumer,
   schematicsDir: string,
-  fallbackExtension: string,
-  allowedFormat?: (format: NonNullable<ReturnType<typeof SchematicSystem.INSTANCE.getByFile>>) => boolean
+  fallbackExtension: string
 ): BetterBlockPos {
-  const file = resolveSchematicFile(args, schematicsDir, fallbackExtension, allowedFormat)
+  const file = resolveSchematicFile(args, schematicsDir, fallbackExtension)
   const origin = ctx.playerFeet()
   const buildOrigin = resolveBuildOrigin(args, origin)
   const builderProcess = requireBuilderProcess(baritone)

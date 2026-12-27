@@ -40,6 +40,28 @@ export interface WorldBorderSnapshot {
   maxZ: number
 }
 
+/**
+ * Worker-side snapshot of BuilderCalculationContext's schematic and placement/breaking costs.
+ * Reconstructed into a builder-flavoured CalculationContext by pathWorker.createCalculationContext.
+ */
+export interface BuilderContextSnapshot {
+  origin: BlockCoord
+  widthX: number
+  heightY: number
+  lengthZ: number
+  /**
+   * Desired block state id for each local schematic cell, indexed
+   * `(y * lengthZ + z) * widthX + x`; -1 when the schematic does not include the cell.
+   */
+  schematicStates: Int32Array
+  /** State ids in BuilderCalculationContext.placeable (approxPlaceable(9)). */
+  placeableStateIds: number[]
+  placeBlockCost: number
+  hasThrowaway: boolean
+  breakCorrectBlockPenaltyMultiplier: number
+  placeIncorrectBlockPenaltyMultiplier: number
+}
+
 export interface CalculationContextSnapshot {
   settings: SettingsSnapshot
   player: WorkerPlayerSnapshot
@@ -53,6 +75,12 @@ export interface CalculationContextSnapshot {
   maxFallHeightNoWater?: number
   /** True when costOfPlacingAt / breakCostMultiplierAt / placeBucketCost must return COST_INF. */
   forbidBlockChanges?: boolean
+  /** Custom CalculationContext jumpPenalty override (BuilderCalculationContext: +10). */
+  jumpPenalty?: number
+  /** Custom CalculationContext backtrackCostFavoringCoefficient override (Builder: 1). */
+  backtrackCostFavoringCoefficient?: number
+  /** Present when the search uses BuilderCalculationContext. */
+  builder?: BuilderContextSnapshot
 }
 
 /** Entity snapshot used by worker-side Avoidance.create (mirrors the main-thread entity filters). */
