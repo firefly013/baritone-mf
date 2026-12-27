@@ -8,12 +8,12 @@ import { Rotation } from '../api/utils/Rotation'
 import { AABB } from '../api/utils/AABB'
 import { RayTraceUtils } from '../utils/RayTraceUtils'
 import { IPlayerContext } from '../api/utils/IPlayerContext'
-import { MineflayerPlayer } from './player'
+import { MineflayerPlayer, toItemLike } from './player'
 import { MineflayerPlayerController } from './MineflayerPlayerController'
 import { MineflayerWorldView } from './MineflayerWorldView'
 import type { IBaritone } from '../api/IBaritone'
 import type { IPlayerController } from '../api/utils/IPlayerController'
-import type { PlayerLike } from '../api/utils/PlayerLike'
+import type { ItemLike, PlayerLike } from '../api/utils/PlayerLike'
 import type { WorldLike } from '../api/utils/WorldLike'
 import type { EntityLike } from '../api/utils/EntityLike'
 import type { HitResult } from '../api/utils/HitResult'
@@ -70,6 +70,51 @@ class MineflayerEntity implements EntityLike {
 
   isSneaking (): boolean {
     return this.entity.crouching === true || this.entity.isSneaking === true
+  }
+
+  isAlive (): boolean {
+    if (this.entity.isValid === false) return false
+    return typeof this.entity.health !== 'number' || this.entity.health > 0
+  }
+
+  onGround (): boolean {
+    return this.entity.onGround === true
+  }
+
+  getId (): number {
+    return this.entity.id as number
+  }
+
+  distanceToSqr (other: EntityLike | PlayerLike): number {
+    const dx = this.getX() - other.getX()
+    const dy = this.getY() - other.getY()
+    const dz = this.getZ() - other.getZ()
+    return dx * dx + dy * dy + dz * dz
+  }
+
+  equals (other: unknown): boolean {
+    if (this === other) return true
+    if (other === null || other === undefined) return false
+    if (other instanceof MineflayerEntity) {
+      return this.entity === other.entity ||
+        (this.entity.id !== undefined && this.entity.id === other.entity.id)
+    }
+    const getId = (other as { getId?: () => number }).getId
+    if (typeof getId === 'function' && this.entity.id !== undefined) {
+      return this.entity.id === getId.call(other)
+    }
+    return false
+  }
+
+  isSpectator (): boolean {
+    return this.entity.gamemode === 'spectator' || this.entity.gameMode === 'spectator'
+  }
+
+  getItem (): ItemLike | null {
+    const getDroppedItem = this.entity.getDroppedItem
+    if (typeof getDroppedItem !== 'function') return null
+    const raw = getDroppedItem.call(this.entity)
+    return raw === null || raw === undefined ? null : toItemLike(raw)
   }
 }
 

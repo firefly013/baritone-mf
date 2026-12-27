@@ -3,6 +3,7 @@
 import type { Vec3 } from 'vec3'
 import type { BlockPos } from './BlockPos'
 import type { AABB } from './AABB'
+import type { ItemLike, PlayerLike } from './PlayerLike'
 
 export interface EntityLike {
   readonly position: Vec3
@@ -17,4 +18,13 @@ export interface EntityLike {
   isSneaking?(): boolean
   getWidth?(): number
   getHeight?(): number
+  /** Entity#isAlive; adapters supply it, minimal test doubles default to alive. */
+  isAlive?(): boolean
+  onGround?(): boolean
+  distanceToSqr?(other: EntityLike | PlayerLike): number
+  equals?(other: unknown): boolean
+  getId?(): number
+  /** ItemEntity#getItem; present on dropped item entities only (null otherwise). */
+  getItem?(): ItemLike | null
+  isSpectator?(): boolean
 }

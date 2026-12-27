@@ -39,7 +39,7 @@ const EMPTY_ITEM: ItemLike = {
   getMaxDamage: () => 0
 }
 
-interface RawItem {
+export interface RawItem {
   type: number
   name: string
   count: number
@@ -49,7 +49,7 @@ interface RawItem {
   maxDurability?: number | null
 }
 
-function toItemLike (raw: RawItem | null | undefined): ItemLike {
+export function toItemLike (raw: RawItem | null | undefined): ItemLike {
   if (raw == null) {
     return EMPTY_ITEM
   }
@@ -461,6 +461,20 @@ export class MineflayerPlayer implements PlayerLike {
   get containerMenu (): { containerId: number } {
     const win = (this.bot as unknown as { currentWindow?: { id?: number } }).currentWindow
     return { containerId: win?.id ?? 0 }
+  }
+
+  getId (): number {
+    return (this.bot.entity as unknown as { id?: number }).id as number
+  }
+
+  isAlive (): boolean {
+    const bot = this.bot as unknown as { isAlive?: boolean; health?: number }
+    if (bot.isAlive === false) return false
+    return typeof bot.health !== 'number' || bot.health > 0
+  }
+
+  isSpectator (): boolean {
+    return (this.bot as unknown as { game?: { gameMode?: string } }).game?.gameMode === 'spectator'
   }
 }
 
