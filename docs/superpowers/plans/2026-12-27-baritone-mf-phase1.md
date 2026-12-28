@@ -26,7 +26,7 @@
 - **不得引入未授权限额/截断/降级**（AGENTS.md）；上游的 `primaryTimeoutMS`、`failureTimeoutMS`、`maxNodes` 等既有设置照搬。
 - **许可**：LGPL-3.0（复制 `reference/baritone/LICENSE`，加 NOTICE 注明来源）。
 - **`reference/` 不入 git、不打包**；`.gitignore` 忽略 `node_modules/`、`dist/`、`reference/`、`e2e/.runtime/`、`*.log`。
-- **子代理规则**：实施与审查子代理一律 Sonnet、effort max；每个并行子代理在自己的 git worktree 里工作（`isolation: "worktree"`），不共享工作树；依赖已装好时可 `ln -s /home/Evernight/baritone-mf/node_modules <worktree>/node_modules` 省时间。合并由主线程做。
+- **子代理规则**：实施与审查子代理一律 Sonnet、effort max；每个并行子代理在自己的 git worktree 里工作（`isolation: "worktree"`），不共享工作树；依赖已装好时可 `ln -s <repo>/node_modules <worktree>/node_modules` 省时间。合并由主线程做。
 - **验证**：每个 Task 自带单测；行为以真实 1.21.4 服务端 E2E 为准（上游 AGENTS.md 的教训）。
 - **时间**：用户要求尽量并行、节约时间；能并行且文件不相交的任务同时开。
 
